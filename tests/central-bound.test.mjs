@@ -5,7 +5,7 @@ import { createLoader } from './load-ts.mjs';
 // Percentile p of n values: the sorted value at index floor(p * (n - 1)), per axis
 // (3d.world docs/editor/gaussian-bounds-survey.md); the editor opens on 0.5 to 99.5.
 const loaded = createLoader()('funes/adapters/central-bound.ts');
-const { CENTRAL_LOW, CENTRAL_HIGH } = loaded;
+const { CENTRAL_LOW, CENTRAL_HIGH, OPENING_FIT_PADDING } = loaded;
 // The module runs in its own realm; compare plain copies of what it returns.
 const plain = value => JSON.parse(JSON.stringify(value));
 const centralRange = (...args) => plain(loaded.centralRange(...args));
@@ -58,4 +58,15 @@ test('many values with ties: the selection equals the sorted value at the define
         const expected = [sorted[Math.floor(0.005 * (n - 1))], sorted[Math.floor(0.995 * (n - 1))]];
         assert.deepEqual(centralRange(values), expected, `n = ${n}`);
     }
+});
+
+test('the framing-mode opening padding puts the fitted sphere inside the Safe to display frame', () => {
+    const deg = Math.PI / 180;
+    // Native focus: the sphere tangent to the 85-degree default lens.
+    const native = 1 / Math.sin(42.5 * deg);
+    // Its angular radius after padding, against the frame's vertical half-angle of 22.5 degrees.
+    const halfAngle = Math.asin(1 / (native * OPENING_FIT_PADDING)) / deg;
+    assert.equal(OPENING_FIT_PADDING, 2);
+    assert.ok(halfAngle < 22.5, `${halfAngle} degrees`);
+    assert.ok(Math.asin(1 / (native * 1.5)) / deg > 22.5, '1.5 would still overfill it');
 });

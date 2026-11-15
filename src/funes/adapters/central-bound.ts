@@ -7,6 +7,16 @@
 export const CENTRAL_LOW = 0.005;
 export const CENTRAL_HIGH = 0.995;
 
+// The opening fit's distance factor in the CMS framing mode. The native focus places the box's
+// bounding sphere (radius = half-diagonal) tangent to the 85-degree default lens, with no margin:
+// distance r / sin(42.5 deg) = 1.48 r. Framing mode then narrows the lens to a vertical 45 degrees
+// inside the Safe to display frame while keeping that distance, so the sphere overfills the frame
+// (it would need r / sin(22.5 deg) = 2.61 r) and the camera sits among the model's large foreground
+// splats. Doubling the distance (2.96 r) puts the sphere at 19.7 degrees, inside the frame's 22.5.
+// Chosen from screenshots at 1, 1.5, 2 and 3 of verify_big_1115 and Van Castle (2026-11-15): 1.5
+// still overflows the frame for both, 2 shows each whole inside it, 3 is needlessly small.
+export const OPENING_FIT_PADDING = 2;
+
 // Rearranges values[0..count) so that values[k] is the k-th smallest (Hoare quickselect,
 // median-of-three pivot). Linear on average, no allocation.
 const select = (values: Float32Array, count: number, k: number) => {

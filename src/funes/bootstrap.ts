@@ -5,6 +5,7 @@ import type { Events } from '../events';
 import type { Scene } from '../scene';
 import type { EditorUI } from '../ui/editor';
 import { centralModelBound, generateLodModel, exportModel, loadModel, splatsInScene } from './adapters/editor-v3';
+import { OPENING_FIT_PADDING } from './adapters/central-bound';
 import { registerBridge } from './bridge';
 import { isLodArchiveFilename } from './lod/archive';
 import { isLodFilename } from './lod/manifest';
@@ -64,7 +65,8 @@ const createFunesIntegration = (events: Events, url: URL) => {
                     // model a speck. Reset view returns here; the raw bound still sets clipping.
                     const raw = scene.bound; // synchronises the camera's scene radius first
                     const bounds = await centralModelBound(scene) ?? raw;
-                    scene.camera.focus({ focalPoint: bounds.center, radius: bounds.halfExtents.length(), speed: 0 });
+                    const padding = !readOnly && url.searchParams.get('gaussianFraming') === '1' ? OPENING_FIT_PADDING : 1;
+                    scene.camera.focus({ focalPoint: bounds.center, radius: bounds.halfExtents.length() * padding, speed: 0 });
                 }
                 if (!readOnly && url.searchParams.get('gaussianFraming') === '1') {
                     let restored;
