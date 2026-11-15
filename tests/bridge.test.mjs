@@ -16,7 +16,7 @@ const setup = (query = '', options = {}) => {
     const adapter = { hasModel: () => options.hasModel !== false, export: async (...args) => {
         exports.push(args);
         return options.export ? options.export(...args) : [Uint8Array.of(1, 2, 3)];
-    } };
+    }, ...(options.adapter || {}) };
     const bridge = load('funes/bridge.ts').registerBridge(events, new URL(`https://editor.example/?${query}`), adapter);
     const message = (data, origin = 'https://cms.example', source = parent) => listeners.get('message')?.({ data, origin, source });
     return { events, messages, exports, bridge, message, parent };
@@ -138,4 +138,33 @@ test('LOD requests fail explicitly when the runtime has no browser generator', a
     await tick();
     assert.equal(s.messages.at(-1)[0].ok, false);
     assert.equal(s.exports.length, 0);
+});
+
+test('an export with a framing says whether the camera moved since opening; without a framing, or an older adapter, it says nothing', async () => {
+    const framing = { version: 1, position: [0, 0, 5], target: [0, 0, 0], fov: 45 };
+    let moved = false;
+    const s = setup('embedOrigin=https://cms.example', { adapter: { framing: () => framing, cameraMoved: () => moved } });
+    s.message({ type: 'funes:hello', protocolVersion: 1, requestId: 'h' });
+    assert.equal(s.messages[0][0].capabilities.framingCameraMoved, true);
+    s.events.fire('embed.load.status', { state: 'ready' });
+    s.message({ type: 'supersplat:export', requestId: 'a' });
+    await tick();
+    assert.equal(s.messages.at(-1)[0].cameraMoved, false);
+    assert.deepEqual(s.messages.at(-1)[0].framing, framing);
+    moved = true;
+    s.message({ type: 'supersplat:export', requestId: 'b' });
+    await tick();
+    assert.equal(s.messages.at(-1)[0].cameraMoved, true);
+    const none = setup('', { adapter: { framing: () => null, cameraMoved: () => false } });
+    none.events.fire('embed.load.status', { state: 'ready' });
+    none.message({ type: 'supersplat:export', requestId: 'c' });
+    await tick();
+    assert.equal('cameraMoved' in none.messages.at(-1)[0], false);
+    const older = setup('embedOrigin=https://cms.example', { adapter: { framing: () => framing } });
+    older.message({ type: 'funes:hello', protocolVersion: 1, requestId: 'h' });
+    assert.equal(older.messages[0][0].capabilities.framingCameraMoved, false);
+    older.events.fire('embed.load.status', { state: 'ready' });
+    older.message({ type: 'supersplat:export', requestId: 'd' });
+    await tick();
+    assert.equal('cameraMoved' in older.messages.at(-1)[0], false);
 });

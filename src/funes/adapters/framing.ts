@@ -23,6 +23,23 @@ export const restoreFraming = (scene: Scene, value: any) => {
     return true;
 };
 
+// Relative tolerance for "the camera was not moved". The opening pose and a pose that
+// Reset view restores are rebuilt from the same focal point, angles and distance, so they
+// agree to float rounding (about 1e-6 of the distance through the trigonometry); the
+// smallest deliberate change, one wheel step or a one-pixel orbit, moves the camera by
+// more than 1e-3 of its distance.
+export const CAMERA_MOVED_TOLERANCE = 1e-4;
+
+type Pose = { position: number[]; target: number[] };
+
+/** Whether `current` differs from `opening` by more than the tolerance, relative to the opening distance. */
+export const cameraMovedFrom = (opening: Pose, current: Pose, tolerance = CAMERA_MOVED_TOLERANCE) => {
+    const distance = Math.hypot(...opening.position.map((n, i) => n - opening.target[i]));
+    const limit = tolerance * Math.max(distance, 1e-6);
+    const apart = (a: number[], b: number[]) => Math.hypot(...a.map((n, i) => n - b[i])) > limit;
+    return apart(opening.position, current.position) || apart(opening.target, current.target);
+};
+
 // Constrain the real camera target, not just the on-screen marker. Run after
 // native input and before camera matrices are calculated, avoiding a one-frame
 // pan/fly jump. Model translation remains the native undoable Move tool.
@@ -60,6 +77,9 @@ export const attachFraming = (scene: Scene, restored?: any, referenceAspect?: nu
         scene.camera.setDistance(baseDistance * 100 / size / scene.camera.sceneRadius * scene.camera.fovFactor, 0);
     });
     let applied = false;
+    // The opening pose, taken on the frame after the restored or fitted view is applied, when
+    // the camera's position has been recalculated from it.
+    let opening: Pose | null = null;
     const update = () => {
         const camera = scene.camera;
         // Match the existing viewer's vertical 45-degree lens. SuperSplat uses
@@ -80,6 +100,8 @@ export const attachFraming = (scene: Scene, restored?: any, referenceAspect?: nu
             // world zero as its reference; keep the restored camera position.
             restoreFraming(scene, restored ? { ...restored, target: [0, 0, 0] } : restored);
             applied = true;
+        } else if (!opening && !camera.ortho) {
+            try { opening = captureFraming(scene); } catch { /* not ready: try the next frame */ }
         }
         const currentDistance = camera.distance * camera.sceneRadius / camera.fovFactor;
         if (!baseDistance) baseDistance = currentDistance;
@@ -91,4 +113,14 @@ export const attachFraming = (scene: Scene, restored?: any, referenceAspect?: nu
     };
     scene.events.on('prerender', update);
     window.addEventListener('pagehide', () => { scene.events.off('prerender', update); unlockOrigin(); panel.remove(); }, { once: true });
+    return {
+        /** Whether the camera now differs from the opening pose; true while the opening pose is not known yet (save as before). */
+        cameraMoved: () => {
+            if (!opening) return true;
+            const camera = scene.camera;
+            const p = camera.mainCamera.getPosition();
+            const t = camera.focalPointTween?.value || camera.focalPoint;
+            return camera.ortho || cameraMovedFrom(opening, { position: [p.x, p.y, p.z], target: [t.x, t.y, t.z] });
+        }
+    };
 };

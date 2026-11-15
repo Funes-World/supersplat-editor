@@ -2,7 +2,7 @@
 title: FUNES CMS integration for SuperSplat 3.3
 status: current
 owner: FUNES
-last_updated: 2026-10-19
+last_updated: 2026-11-15
 related_docs:
   - ../../docs/plugins/model3d-field/streamed-sog-upload.md
   - ../../docs/plugins/model3d-field/streamed-sog-editing.md
@@ -33,6 +33,7 @@ SuperSplat 3.3 is **WebGPU only**. There is no WebGL fallback in this editor. Th
 | Uniform scale | Native transform panel, pivot and entity transform; exported coordinates and Gaussian dimensions include the scale |
 | Selected-point editing | Native instance/palette operations; an adapter preserves the previous selection-centre pivot unless an explicit local frame is set |
 | Set origin | Native undoable local-frame operation places the pivot at world zero while preserving the world geometry; no private GPU arrays are rewritten |
+| Opening view | Fitted to the central 99 % of the live splat centres (0.5th to 99.5th percentile per axis) instead of the raw bounds, so far outliers do not open the model as a speck. Camera only: clipping, selection, editing, export and saved data keep the raw bounds |
 | Reset view | FUNES toolbar and the camera reset event restore the captured initial camera pose, accounting for later bounds changes |
 | Safe frame and origin marker | Extension overlays retain the initial frame and world-origin marker. Each reference edge is clipped independently before projection; camera rotation cannot reconnect discarded corners into a triangle. The Safe to display caption stays inside the viewport. |
 | Moving-camera quality | CMS editing and level preview use native sorted alpha blending throughout motion. The embedding reapplies `view.setStochastic: disabled` after preference restoration. This avoids upstream auto-mode sampling grain, at the cost of sorting heavy scenes while moving. |
@@ -193,6 +194,14 @@ Set Origin now restores the legacy rebase semantics: bake entity translation int
 Gaussian composition editing now constrains the actual orbit target to world `(0,0,0)`, matching the OBJ editor's origin reference. Native model Move operations translate the model relative to that point; camera pan/fly input cannot move the composition target. Orbit and camera distance remain adjustable. `lockFramingOrigin` in the Editor's `src/funes/adapters/framing.ts` enforces the target after native controller input, before camera matrix calculation. It does not alter model transforms. Previously saved off-center framing is re-aimed toward zero when reopening the Editor; already published viewer data is not migrated. Newly saved framing targets world zero.
 
 The 10-pixel solid orange world-origin dot (without crosshairs or an outer ring) is projected from the actual world-zero position and remains at the center of the responsive Safe Display rectangle. Its guide visibility ignores model near/far clipping in framing mode so off-center geometry cannot hide it. `src/funes/ui/origin-marker.ts` and `src/funes/ui/styles.scss` implement the marker. Set Origin keeps the rebasing operation above and does not move the camera or world reference. Mesh and unflagged standalone editors retain their existing camera behavior. Tests verify that simulated pan/fly input is constrained before projection without accessing model geometry.
+
+### Opening view and untouched camera (2026-11-15)
+
+The editor opens on the central 99 % of the model: `centralModelBound` in `src/funes/adapters/editor-v3.ts` reads every model's positions from its source in file order (as the resource upload does), keeps rows the instance list holds and finite values, and takes per axis the sorted value at index `floor(p * (n - 1))` for p = 0.005 and 0.995 (`centralRange` in `src/funes/adapters/central-bound.ts`, an exact linear-time selection, no sampling). The box is transformed by the entity transform like the native world bound. `src/funes/bootstrap.ts` focuses on it instead of `scene.bound`; without a live finite splat it falls back to the raw bound. Reset view returns to this opening pose because it restores the pose captured on the first render. A saved framing still replaces the opening pose. The read-only LOD preview and the native Frame selection (F) are unchanged.
+
+In framing mode, `attachFraming` records the opening pose on the frame after the saved or fitted view is applied. Each export with a framing also carries `cameraMoved`: true when the camera position or target differs from the opening pose by more than 1e-4 of the opening distance (`cameraMovedFrom`), or while the opening pose is not known yet, or in orthographic projection. Reset view therefore counts as untouched. Hello and status advertise `framingCameraMoved: true`. Protocol version 1 is unchanged: the field is additive, and a host that does not read it saves the framing as before. The CMS saves no new framing for an untouched camera; see the CMS's `docs/plugins/model3d-field/streamed-sog-editing.md`.
+
+Tests: `tests/central-bound.test.mjs` (a cube with one far outlier; a far shell of 0.6 % per tail kept and of 0.4 % ignored; the percentile definition against a sorted reference), `tests/framing.test.mjs` (tolerance; opening pose after restoration; Reset view) and `tests/bridge.test.mjs` (the field and capability, and their absence for an adapter without them). Checked in headless Chrome with the 30 MB `verify_big_1115` SOG: the opening view went from black (the model 905 units away) to the model filling the Safe to display frame; exports reported `cameraMoved` false untouched, true after a wheel zoom, false after Reset view, also with a restored framing.
 
 ### CMS panel visibility and output names (2026-09-27)
 

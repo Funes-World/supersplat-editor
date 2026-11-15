@@ -4,7 +4,7 @@ import i18next from 'i18next';
 import type { Events } from '../events';
 import type { Scene } from '../scene';
 import type { EditorUI } from '../ui/editor';
-import { generateLodModel, exportModel, loadModel, splatsInScene } from './adapters/editor-v3';
+import { centralModelBound, generateLodModel, exportModel, loadModel, splatsInScene } from './adapters/editor-v3';
 import { registerBridge } from './bridge';
 import { isLodArchiveFilename } from './lod/archive';
 import { isLodFilename } from './lod/manifest';
@@ -19,11 +19,13 @@ const createFunesIntegration = (events: Events, url: URL) => {
     const preview = url.searchParams.get('lodPreview') === '1';
     const readOnly = preview || url.searchParams.get('mode') === 'viewer';
     let scene: Scene;
+    let framingSession: ReturnType<typeof attachFraming> | undefined;
     const bridge = registerBridge(events, url, {
         hasModel: () => !!scene && splatsInScene(scene).length > 0,
         export: (format, filename, bands) => exportModel(scene, format, filename, bands),
         generateLod: (settings, onProgress) => generateLodModel(scene, settings, onProgress),
-        framing: () => url.searchParams.get('gaussianFraming') === '1' ? captureFraming(scene, Number(url.searchParams.get('safeFrameAspect'))) : null
+        framing: () => url.searchParams.get('gaussianFraming') === '1' ? captureFraming(scene, Number(url.searchParams.get('safeFrameAspect'))) : null,
+        cameraMoved: () => framingSession ? framingSession.cameraMoved() : true
     });
     startupFailure = error => bridge.setStatus({ state: 'error', preview,
         error: !navigator.gpu ? 'SuperSplat 3.3 requires WebGPU. Use a supported browser and enable hardware acceleration.' :
@@ -58,13 +60,16 @@ const createFunesIntegration = (events: Events, url: URL) => {
                 const models = splatsInScene(scene);
                 if (!preview && collectImportTargets(url).length && !models.length) throw new Error('The model is empty.');
                 if (models.length) {
-                    const bounds = scene.bound;
+                    // Open on the central 99 % of the splats, so far outliers do not make the
+                    // model a speck. Reset view returns here; the raw bound still sets clipping.
+                    const raw = scene.bound; // synchronises the camera's scene radius first
+                    const bounds = await centralModelBound(scene) ?? raw;
                     scene.camera.focus({ focalPoint: bounds.center, radius: bounds.halfExtents.length(), speed: 0 });
                 }
                 if (!readOnly && url.searchParams.get('gaussianFraming') === '1') {
                     let restored;
                     try { restored = JSON.parse(url.searchParams.get('initialFraming') || 'null'); } catch {}
-                    attachFraming(scene, restored, Number(url.searchParams.get('safeFrameAspect')));
+                    framingSession = attachFraming(scene, restored, Number(url.searchParams.get('safeFrameAspect')));
                 }
                 bridge.setStatus({ state: 'ready', preview,
                     lodEnvironment: models.some(model => !!(model.asset.data as { lodEnvironment?: boolean }).lodEnvironment) });

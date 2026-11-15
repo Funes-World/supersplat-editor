@@ -15,6 +15,8 @@ const trustedParentOrigin = (url: URL, referrer: string): string | null => {
 
 type BridgeAdapter = {
     framing?: () => any;
+    /** With a framing: whether the camera differs from the view the model opened on. */
+    cameraMoved?: () => boolean;
     generateLod?: (settings: any, onProgress: (message: string) => void) => Promise<{ parts: Uint8Array[]; counts: number[]; manifestPath: string }>;
     hasModel: () => boolean;
     export: (format: 'ply' | 'splat', filename: string, bands: number) => Promise<Uint8Array[]>;
@@ -23,7 +25,7 @@ type BridgeAdapter = {
 const registerBridge = (events: Events, url: URL, adapter: BridgeAdapter) => {
     const preview = url.searchParams.get('lodPreview') === '1';
     const readOnly = preview || url.searchParams.get('mode') === 'viewer';
-    const capabilities = { gaussianFraming: !readOnly && !!adapter.framing, gaussianEdit: !readOnly, fullShPlyExport: !readOnly, browserLodGeneration: !readOnly && !!adapter.generateLod,
+    const capabilities = { gaussianFraming: !readOnly && !!adapter.framing, framingCameraMoved: !readOnly && !!adapter.framing && !!adapter.cameraMoved, gaussianEdit: !readOnly, fullShPlyExport: !readOnly, browserLodGeneration: !readOnly && !!adapter.generateLod,
         streamedSogEdit: !readOnly, lodPreview: preview, lodPreviewFraming: preview, graphicsDiagnostics: false, webglFallback: false };
     const parentOrigin = trustedParentOrigin(url, document.referrer);
     let status: LoadState = { state: 'loading', preview };
@@ -85,6 +87,8 @@ const registerBridge = (events: Events, url: URL, adapter: BridgeAdapter) => {
                     if (exporting) throw new Error('A model export is already in progress.');
                     exporting = claimed = true;
                     const framing = adapter.framing?.();
+                    // Captured with the framing, before a long LOD generation: an old host ignores it.
+                    const cameraMoved = framing ? adapter.cameraMoved?.() : undefined;
                     const generated = format === 'lod' ? await adapter.generateLod?.(data.settings, message =>
                         send(source, { type: 'supersplat:export:progress', requestId: data.requestId, message })) : null;
                     const parts = format === 'lod' ? generated?.parts : await adapter.export(format, filename, bands);
@@ -93,7 +97,8 @@ const registerBridge = (events: Events, url: URL, adapter: BridgeAdapter) => {
                     }
                     const buffers = parts.map(p => p.byteOffset === 0 && p.byteLength === p.buffer.byteLength && p.buffer instanceof ArrayBuffer ?
                         p.buffer : p.slice().buffer);
-                    send(source, { ...reply, ok: true, buffers, ...(framing ? { framing } : {}), ...(generated ? { counts: generated.counts, manifestPath: generated.manifestPath } : {}) }, buffers);
+                    send(source, { ...reply, ok: true, buffers, ...(framing ? { framing } : {}),
+                        ...(typeof cameraMoved === 'boolean' ? { cameraMoved } : {}), ...(generated ? { counts: generated.counts, manifestPath: generated.manifestPath } : {}) }, buffers);
                 } catch (error) {
                     send(source, { ...reply, ok: false, error: error?.message || String(error) });
                 } finally { if (claimed) exporting = false; }

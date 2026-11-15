@@ -1,9 +1,10 @@
 // All version-specific editor imports and resource ownership live in this adapter.
-import { MemoryFileSystem } from '@playcanvas/splat-transform';
+import { type ChunkSource, MemoryFileSystem } from '@playcanvas/splat-transform';
+import { BoundingBox, Vec3 } from 'playcanvas';
 
 import { EditorSplatResource } from '../../editor-splat-resource';
 import { ElementType } from '../../element';
-import { MappedReadFileSystem, loadSplatSource } from '../../io';
+import { MappedReadFileSystem, PermutedChunkSource, loadSplatSource } from '../../io';
 import type { Scene } from '../../scene';
 import { Splat } from '../../splat';
 import { createExportSource, createGpuDevice, writeSplatFile } from '../../splat-serialize';
@@ -13,6 +14,7 @@ import { isLodArchiveFilename } from '../lod/archive';
 import { isLodFilename } from '../lod/manifest';
 import { openLodSource } from '../lod/source';
 import type { ImportTarget } from '../types';
+import { centralBox } from './central-bound';
 
 const splatsInScene = (scene: Scene) => scene.getElementsByType(ElementType.splat) as Splat[];
 
@@ -76,7 +78,60 @@ const exportModel = async (scene: Scene, format: 'ply' | 'splat', filename: stri
     });
 };
 
-export { exportModel, loadModel, splatsInScene };
+// World box of the central 99 % of the live splat centres of every model (`central-bound.ts`),
+// for the opening camera only. Reads positions from each model's source in file order, as the
+// resource upload does, keeping rows the instance list still holds (rows a file marks deleted
+// are not instanced) and finite values, as the native bound does. Instance transforms are
+// identity when a model has just loaded; the entity transform (the file's load rotation) is
+// applied as the native world bound applies it. Null when no model has a live finite splat.
+const centralModelBound = async (scene: Scene): Promise<BoundingBox | null> => {
+    let result: BoundingBox | null = null;
+    for (const splat of splatsInScene(scene)) {
+        const resource = splat.resource as EditorSplatResource;
+        const { instances } = splat;
+        const live = new Uint8Array(resource.numRows);
+        for (let i = 0; i < instances.count; ++i) live[instances.sourceRow[i]] = 1;
+        let sweep: ChunkSource = resource.source;
+        let remap: Uint32Array | null = null;
+        if (sweep instanceof PermutedChunkSource) {
+            const { order } = sweep;
+            sweep = sweep.parent;
+            remap = new Uint32Array(order.length);
+            for (let i = 0; i < order.length; ++i) remap[order[i]] = i;
+        }
+        const xs = new Float32Array(instances.count), ys = new Float32Array(instances.count), zs = new Float32Array(instances.count);
+        let n = 0;
+        const { chunkSize, numGaussians } = sweep.meta;
+        for (let chunkIndex = 0; chunkIndex < sweep.meta.numChunks[0]; ++chunkIndex) {
+            const base = chunkIndex * chunkSize;
+            const count = Math.min(chunkSize, numGaussians - base);
+            const chunk = resource.sourcePool.acquire('position', sweep.meta.layouts.position, count);
+            try {
+                await sweep.read({ chunkIndex, position: chunk });
+                const position = new Float32Array(chunk.data, 0, count * 3);
+                for (let i = 0; i < count && n < xs.length; ++i) {
+                    if (!live[remap ? remap[base + i] : base + i]) continue;
+                    const x = position[i * 3], y = position[i * 3 + 1], z = position[i * 3 + 2];
+                    if (!(Math.abs(x) <= 1e30 && Math.abs(y) <= 1e30 && Math.abs(z) <= 1e30)) continue;
+                    xs[n] = x; ys[n] = y; zs[n] = z; ++n;
+                }
+            } finally {
+                chunk.release();
+            }
+        }
+        const box = centralBox(xs, ys, zs, n);
+        if (!box) continue;
+        const local = new BoundingBox();
+        local.setMinMax(new Vec3(...box.min), new Vec3(...box.max));
+        const world = new BoundingBox();
+        world.setFromTransformedAabb(local, splat.entity.getWorldTransform());
+        if (result) result.add(world);
+        else result = world;
+    }
+    return result;
+};
+
+export { centralModelBound, exportModel, loadModel, splatsInScene };
 
 export const generateLodModel = (scene: Scene, settings: any, onProgress: (message: string) => void) =>
     scene.commandQueue.enqueue(() => generateBrowserLod({ settings, onProgress, createDevice: createGpuDevice, createScratch: createBrowserLodScratch,
