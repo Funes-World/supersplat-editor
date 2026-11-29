@@ -39,9 +39,10 @@ const loadModel = async (scene: Scene, target: ImportTarget): Promise<Splat> => 
             lodMetadata = { format: 'streamed-sog', lodEnvironment: !!loaded.plan.environment,
                 lodLevel: loaded.plan.level, lodLevels: loaded.plan.lodLevels, pointCount: loaded.pointCount };
         } else {
-            const fs = new MappedReadFileSystem(target.url ? new URL('.', target.url).href : undefined);
+            const resolvedUrl = target.url ? new URL(target.url, window.location.href).href : undefined;
+            const fs = new MappedReadFileSystem(resolvedUrl ? new URL('.', resolvedUrl).href : undefined);
             if (target.contents) fs.addFile(target.filename, target.contents, target.handle);
-            const filename = target.contents || target.filename === 'meta.json' ? target.filename : target.url;
+            const filename = target.contents || target.filename === 'meta.json' ? target.filename : resolvedUrl;
             const loaded = await loadSplatSource(filename, fs, false, async () => 0);
             if (!loaded) throw new Error('The model was not loaded.');
             source = loaded.source;
