@@ -112,3 +112,26 @@ test('rejects malformed SOG metadata that would fail in GPU decoding', () => {
     assert.throws(() => validateLodChunk(data, chunk), /codebook/);
 });
 
+test('supports SOG v3 chunks, expanded SH palette ceiling, optional blind textures, and fails closed on invalid blind/version', () => {
+    const chunk = createLodPlan(manifest(), entry).chunks[0];
+    const v3 = (extra = {}) => ({
+        ...metadata(),
+        version: 3,
+        shN: { bands: 1, count: 131072, codebook: Array(256).fill(0), files: ['shN_centroids.webp', 'shN_labels.webp'] },
+        ...extra
+    });
+    const parsed = validateLodChunk(v3({ blind: [{ files: ['blind_0.webp'] }] }), chunk);
+    assert.equal(parsed.count, 4);
+    assert.equal(parsed.bands, 1);
+    assert.equal(parsed.urls.size, 8);
+    assert.equal(parsed.urls.get('blind_0.webp'), 'https://assets.example.test/package/highest-detail/blind_0.webp');
+
+    const v2OverCap = { ...metadata(), shN: { bands: 1, count: 131072, codebook: Array(256).fill(0), files: ['shN_centroids.webp', 'shN_labels.webp'] } };
+    assert.throws(() => validateLodChunk(v2OverCap, chunk), /palette size/);
+    assert.throws(() => validateLodChunk({ ...metadata(), version: 4 }, chunk), /Invalid SOG metadata/);
+    assert.throws(() => validateLodChunk({ ...metadata(), blind: [{ files: ['blind_0.webp'] }] }, chunk), /Invalid blind textures/);
+    for (const badBlind of ['bad', [{}], [{ files: [] }], [{ files: ['../escape.webp'] }], [{ files: ['blind_0.png'] }]]) {
+        assert.throws(() => validateLodChunk(v3({ blind: badBlind }), chunk));
+    }
+});
+

@@ -92,8 +92,8 @@ const createLodPlan = (manifest: any, entryUrl: string, level = 0): LodPlan => {
 };
 
 const validateLodChunk = (metadata: any, chunk: LodChunk) => {
-    requireLod(object(metadata) && metadata.version === 2 && integer(metadata.count) && metadata.count > 0 &&
-        metadata.count <= LOD_MAX_SPLATS, `Invalid SOG metadata: ${chunk.filename}`);
+    requireLod(object(metadata) && (metadata.version === 2 || metadata.version === 3) && integer(metadata.count) &&
+        metadata.count > 0 && metadata.count <= LOD_MAX_SPLATS, `Invalid SOG metadata: ${chunk.filename}`);
     requireLod(chunk.count === undefined || metadata.count === chunk.count,
         `LOD metadata count does not match its full-detail ranges: ${chunk.filename}`);
     const vector = (value: unknown) => Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
@@ -114,9 +114,21 @@ const validateLodChunk = (metadata: any, chunk: LodChunk) => {
             urls.set(filename, url);
         }
     }
+    if (metadata.blind != null) {
+        requireLod(metadata.version === 3 && Array.isArray(metadata.blind), `Invalid blind textures: ${chunk.filename}`);
+        for (const entry of metadata.blind) {
+            requireLod(object(entry) && Array.isArray(entry.files) && entry.files.length > 0, `Invalid blind textures: ${chunk.filename}`);
+            for (const filename of entry.files) {
+                const url = resolveLodUrl(filename, chunk.url);
+                requireLod(filename.endsWith('.webp'), 'LOD data textures must be WebP files.');
+                urls.set(filename, url);
+            }
+        }
+    }
     const bands = metadata.shN?.bands ?? 0;
     requireLod(integer(bands) && bands <= 3 && (!metadata.shN || bands > 0), `Invalid SOG SH bands: ${chunk.filename}`);
-    requireLod(!metadata.shN || (integer(metadata.shN.count) && metadata.shN.count > 0 && metadata.shN.count <= 65_536),
+    const maxPalette = metadata.version === 3 ? 262_144 : 65_536;
+    requireLod(!metadata.shN || (integer(metadata.shN.count) && metadata.shN.count > 0 && metadata.shN.count <= maxPalette),
         `Invalid SOG SH palette size: ${chunk.filename}`);
     return { count: metadata.count as number, bands: bands as number, urls };
 };

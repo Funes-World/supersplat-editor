@@ -9,6 +9,12 @@ test('browser LOD validates settings before reading the source', async () => {
     for (const percentages of [[], [50], [100, 101], [100, 0]]) {
         assert.throws(() => validateBrowserLodSettings({ ...settings, percentages }), /Invalid/);
     }
+    assert.equal(validateBrowserLodSettings(settings).sogVersion, undefined);
+    assert.equal(validateBrowserLodSettings({ ...settings, sogVersion: 2 }).sogVersion, 2);
+    assert.equal(validateBrowserLodSettings({ ...settings, sogVersion: 3 }).sogVersion, 3);
+    for (const sogVersion of [1, 4, '3']) {
+        assert.throws(() => validateBrowserLodSettings({ ...settings, sogVersion }), /Invalid/);
+    }
     await assert.rejects(generateBrowserLod({ settings: { ...settings, chunkMin: 999 }, createSource: () => {
         assert.fail('invalid settings cannot read model data');
     } }), /Invalid/);

@@ -1,7 +1,8 @@
 import { platform } from 'playcanvas';
 
-import { Events } from './events';
-import { Shortcuts, ShortcutBinding } from './shortcuts';
+import type { Events } from './events';
+import type { ShortcutBinding } from './shortcuts';
+import { Shortcuts } from './shortcuts';
 
 // Mac uses different symbols for modifier keys
 const isMac = platform.name === 'osx';
@@ -34,7 +35,7 @@ const defaultShortcuts: Record<string, ShortcutBinding> = {
     'select.invert': { keys: ['i'], ctrl: 'required' },
     'select.delete': { keys: ['Delete', 'Backspace'] },
     'selection.toggleUseDepth': { keys: ['n'] },
-    'selection.toggleFootprint': { keys: ['m'] },
+    'view.toggleMode': { keys: ['m'] },
     'view.toggleEditView': { keys: ['Tab'] },
 
     // Tools

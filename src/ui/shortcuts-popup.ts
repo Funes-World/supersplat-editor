@@ -1,19 +1,20 @@
 import { Container, Label } from '@playcanvas/pcui';
 
-import { Events } from '../events';
-import { ShortcutManager } from '../shortcut-manager';
+import type { Events } from '../events';
+import type { ShortcutManager } from '../shortcut-manager';
+
 import { i18n } from './localization';
 
 // Popup display configuration - maps shortcuts to categories and locale keys
 // This is separate from the shortcut bindings themselves (separation of concerns)
 interface ShortcutDisplayItem {
-    id: string;           // event ID to look up in ShortcutManager
-    localeKey: string;    // localization key for the action description
+    id: string; // event ID to look up in ShortcutManager
+    localeKey: string; // localization key for the action description
 }
 
 interface HintDisplayItem {
-    displayKey: string;   // what to show in the key column
-    localeKey: string;    // localization key for the action description
+    displayKey: string; // what to show in the key column
+    localeKey: string; // localization key for the action description
 }
 
 interface CategoryConfig {
@@ -46,6 +47,7 @@ const popupConfig: Record<string, CategoryConfig> = {
         localeKey: 'popup.shortcuts.show',
         shortcuts: [
             { id: 'grid.toggleVisible', localeKey: 'popup.shortcuts.toggle-grid' },
+            { id: 'view.toggleMode', localeKey: 'popup.shortcuts.toggle-mode' },
             { id: 'view.toggleEditView', localeKey: 'popup.shortcuts.toggle-edit-view' },
             { id: 'camera.toggleShowInfo', localeKey: 'popup.shortcuts.toggle-camera-info' },
             { id: 'select.hide', localeKey: 'popup.shortcuts.lock-selected-splats' },
@@ -59,8 +61,7 @@ const popupConfig: Record<string, CategoryConfig> = {
             { id: 'select.none', localeKey: 'popup.shortcuts.deselect-all' },
             { id: 'select.invert', localeKey: 'popup.shortcuts.invert-selection' },
             { id: 'select.delete', localeKey: 'popup.shortcuts.delete-selected-splats' },
-            { id: 'selection.toggleUseDepth', localeKey: 'popup.shortcuts.toggle-depth' },
-            { id: 'selection.toggleFootprint', localeKey: 'popup.shortcuts.toggle-footprint' }
+            { id: 'selection.toggleUseDepth', localeKey: 'popup.shortcuts.toggle-depth' }
         ],
         hints: [
             { displayKey: 'Shift', localeKey: 'popup.shortcuts.add-to-selection' },
@@ -192,7 +193,7 @@ class ShortcutsPopup extends Container {
             // Add shortcuts for this category
             for (const item of config.shortcuts) {
                 const keyText = shortcutManager.formatShortcut(item.id);
-                if (!keyText) continue;  // Skip if shortcut not found
+                if (!keyText) continue; // Skip if shortcut not found
 
                 const key = new Label({
                     class: 'shortcut-key',

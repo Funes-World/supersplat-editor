@@ -1,6 +1,14 @@
-import { EventHandle } from 'playcanvas';
+import type { EventHandle } from 'playcanvas';
 
-import { Events } from './events';
+import type { Events } from './events';
+
+type TimelineData = Partial<{
+    frames: number;
+    frameRate: number;
+    frame: number;
+    smoothness: number;
+    loop: boolean;
+}>;
 
 /**
  * Register global timeline events.
@@ -108,13 +116,23 @@ const registerTimelineEvents = (events: Events) => {
     let animHandle: EventHandle = null;
 
     const play = () => {
+        // with loop off, playing from the last frame starts over from the first
+        if (!loop && frame >= frames - 1) {
+            setFrame(0);
+        }
         let time = frame;
 
         // handle application update tick
         animHandle = events.on('update', (dt: number) => {
-            time = (time + dt * frameRate) % frames;
+            time += dt * frameRate;
+            // with loop off, stop on the last frame instead of wrapping to the first
+            const end = !loop && time >= frames - 1;
+            time = loop ? time % frames : Math.min(time, frames - 1);
             setFrame(Math.floor(time));
             events.fire('timeline.time', time);
+            if (end) {
+                setPlaying(false);
+            }
         });
     };
 
@@ -127,6 +145,10 @@ const registerTimelineEvents = (events: Events) => {
     let playing = false;
 
     const setPlaying = (value: boolean) => {
+        // a single frame without looping has nothing to play
+        if (value && !loop && frames <= 1) {
+            return;
+        }
         if (value !== playing) {
             playing = value;
             events.fire('timeline.playing', playing);
@@ -162,13 +184,13 @@ const registerTimelineEvents = (events: Events) => {
     // Key navigation - delegates to active track's keys
     const skipToKey = (dir: 'forward' | 'back') => {
         // ignore keys beyond the end of the timeline - they don't play
-        const keys = (events.invoke('track.keys') as number[] ?? []).filter(k => k < frames);
+        const keys = ((events.invoke('track.keys') as number[]) ?? []).filter((k) => k < frames);
 
         if (keys.length > 0) {
             const orderedKeys = keys.slice().sort((a, b) => a - b);
             const l = orderedKeys.length;
 
-            const nextKeyIndex = orderedKeys.findIndex(k => (dir === 'back' ? k >= frame : k > frame));
+            const nextKeyIndex = orderedKeys.findIndex((k) => (dir === 'back' ? k >= frame : k > frame));
 
             if (nextKeyIndex === -1) {
                 setFrame(orderedKeys[dir === 'back' ? l - 1 : 0]);
@@ -205,7 +227,7 @@ const registerTimelineEvents = (events: Events) => {
         };
     });
 
-    events.function('docDeserialize.timeline', (data: any = {}) => {
+    events.function('docDeserialize.timeline', (data: TimelineData = {}) => {
         // Set values
         frames = data.frames ?? 180;
         frameRate = data.frameRate ?? 30;

@@ -44,6 +44,7 @@ export function checkUpstream(root, manifest = JSON.parse(readFileSync(path.join
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
     const root = fileURLToPath(new URL('../', import.meta.url));
-    try { console.log(`FUNES upstream compatibility: ${checkUpstream(root)} files match SuperSplat 3.3.0 and its reviewed seams.`); }
+    const manifest = JSON.parse(readFileSync(path.join(root, 'funes-upstream.json'), 'utf8'));
+    try { console.log(`FUNES upstream compatibility: ${checkUpstream(root, manifest)} files match SuperSplat ${manifest.version} and its reviewed seams.`); }
     catch (error) { console.error(error.message); process.exitCode = 1; }
 }

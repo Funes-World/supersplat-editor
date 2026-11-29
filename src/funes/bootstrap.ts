@@ -29,7 +29,7 @@ const createFunesIntegration = (events: Events, url: URL) => {
         cameraMoved: () => framingSession ? framingSession.cameraMoved() : true
     });
     startupFailure = error => bridge.setStatus({ state: 'error', preview,
-        error: !navigator.gpu ? 'SuperSplat 3.3 requires WebGPU. Use a supported browser and enable hardware acceleration.' :
+        error: !navigator.gpu ? 'SuperSplat 3.9 requires WebGPU. Use a supported browser and enable hardware acceleration.' :
             (error instanceof Error ? error.message : 'The editor could not start.') });
     const importTarget = async (target: ImportTarget) => {
         events.fire('startSpinner');

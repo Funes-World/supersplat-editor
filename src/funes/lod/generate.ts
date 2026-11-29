@@ -2,18 +2,25 @@ import { createChunkDataPool, decimateSourceAdaptive, MemoryFileSystem, MemoryRe
     readFile, stackLods, writeLodSource, writeSource, ZipFileSystem } from '@playcanvas/splat-transform';
 import type { ChunkSource, DecimateAdaptiveSpill } from '@playcanvas/splat-transform';
 
-type Settings = { percentages: number[]; chunkCount: number; chunkExtent: number; chunkMin: number };
+type Settings = { percentages: number[]; chunkCount: number; chunkExtent: number; chunkMin: number; sogVersion?: 2 | 3 };
 
 export function validateBrowserLodSettings(settings: Settings): Settings {
-    const { percentages, chunkCount, chunkExtent, chunkMin } = settings ?? {};
+    const { percentages, chunkCount, chunkExtent, chunkMin, sogVersion } = settings ?? {};
     if (!Array.isArray(percentages) || percentages.length < 1 || percentages.length > 32 || percentages[0] !== 100 ||
         percentages.some((p, i) => !Number.isFinite(p) || p <= 0 || p > 100 || (i > 0 && p > percentages[i - 1])) ||
         !Number.isSafeInteger(chunkCount) || chunkCount < 1 || chunkCount > 16384 ||
         !Number.isFinite(chunkExtent) || chunkExtent <= 0 || chunkExtent > 100000 ||
-        !Number.isSafeInteger(chunkMin) || chunkMin < 1 || chunkMin > chunkCount) {
+        !Number.isSafeInteger(chunkMin) || chunkMin < 1 || chunkMin > chunkCount ||
+        (sogVersion !== undefined && sogVersion !== 2 && sogVersion !== 3)) {
         throw new Error('Invalid LOD generation settings.');
     }
-    return { percentages: [...percentages], chunkCount, chunkExtent, chunkMin };
+    return {
+        percentages: [...percentages],
+        chunkCount,
+        chunkExtent,
+        chunkMin,
+        ...(sogVersion !== undefined ? { sogVersion } : {})
+    };
 }
 
 /** Sources come directly from the locked editor scene. Only final SOG payloads are quantized. */
@@ -85,7 +92,7 @@ export async function generateBrowserLod({ createSource, createDevice, settings,
         };
         await writeLodSource({ filename: `${root}lod-meta.json`, mainSource: stackLods(sources), envSource: null,
             iterations: 10, createDevice, chunkCount: config.chunkCount, chunkExtent: config.chunkExtent,
-            chunkMin: config.chunkMin }, packageFs);
+            chunkMin: config.chunkMin, ...(config.sogVersion !== undefined ? { sogVersion: config.sogVersion } : {}) }, packageFs);
         await zip.close();
         const bytes = fs.results.get('lod.zip');
         if (!bytes?.byteLength || bytes.byteLength > 2 * 1024 * 1024 * 1024) throw new Error('The generated LOD package is empty or exceeds 2 GiB.');

@@ -1,3 +1,4 @@
+import type { GraphicsDevice, WebgpuGraphicsDevice } from 'playcanvas';
 import {
     BLEND_NONE,
     BLEND_PREMULTIPLIED,
@@ -32,7 +33,6 @@ import {
     Compute,
     ComputeRadixSort,
     Entity,
-    GraphicsDevice,
     Mat4,
     Mesh,
     MeshInstance,
@@ -45,15 +45,22 @@ import {
     Vec2
 } from 'playcanvas';
 
-import { createGradeTerms, gradeRows, gradeTerms, type GradeParams } from './color-grade';
+import type { CameraFrame } from './camera';
+import { createGradeTerms, gradeRows, gradeTerms } from './color-grade';
+import type { GradeParams } from './color-grade';
 import { maskByteSize } from './data-processor/histogram-config';
+import { effectiveModel } from './editor-splat-resource';
 import type { Scene } from './scene';
 import { footprintIntersect } from './shaders/footprint-intersect-shader';
 import { projectedSplatDepthReduce } from './shaders/projected-splat-depth-reduce-shader';
 import { projectedSplatIndirectArgs } from './shaders/projected-splat-indirect-args-shader';
 import { projectedSplatProjector } from './shaders/projected-splat-projector-shader';
 import { fragmentShader, vertexShader } from './shaders/projected-splat-shader';
-import { fragmentShader as centersFragmentShader, vertexShader as centersVertexShader } from './shaders/splat-centers-shader';
+import { projectedSplatVisibility, projectedSplatVisibilityTail } from './shaders/projected-splat-visibility-shader';
+import {
+    fragmentShader as centersFragmentShader,
+    vertexShader as centersVertexShader
+} from './shaders/splat-centers-shader';
 import type { Splat } from './splat';
 
 const INSTANCE_SIZE = 128;
@@ -63,6 +70,10 @@ const ENTRY_ALIGNMENT = 256;
 // significant bits in a sort key: sortKeys stores (~depth) >> 12, so the top 12
 // bits are always zero and sorting more than this cannot change the ordering
 const SORT_KEY_BITS = 20;
+
+// the id pass's inputs (see updateIdPass): the view-projection, the target
+// size and the draw settings that decide which footprints it rasterises
+const ID_KEY_SIZE = 28;
 
 // the contribution cull on stochastic frames steps from zero to this floor and
 // never above this ceiling (alpha * area in pixels), at most once per interval:
@@ -84,6 +95,17 @@ const MOTION_STEP_MS = 50;
 const OCCLUSION_BLOCK = 8;
 
 const roundUp = (value: number, alignment: number) => Math.ceil(value / alignment) * alignment;
+
+// projector viewMode values for Scene.viewOverride
+const VIEW_MODES = { property: 1, selection: 2, layers: 3, shaded: 4 };
+
+// a float's bit pattern as an int, for the log-spaced sort keys
+const floatBits = new Float32Array(1);
+const floatBitsI32 = new Int32Array(floatBits.buffer);
+const toFloatBits = (value: number) => {
+    floatBits[0] = value;
+    return floatBitsI32[0];
+};
 
 type ProjectorVariant = {
     shader: Shader;
@@ -129,17 +151,9 @@ const createQuadMesh = (device: GraphicsDevice) => {
     const positions = new Float32Array(INSTANCE_SIZE * 4 * 3);
     const indices = new Uint32Array(INSTANCE_SIZE * 6);
     for (let i = 0; i < INSTANCE_SIZE; ++i) {
-        positions.set([
-            -1, -1, i,
-            1, -1, i,
-            1, 1, i,
-            -1, 1, i
-        ], i * 12);
+        positions.set([-1, -1, i, 1, -1, i, 1, 1, i, -1, 1, i], i * 12);
         const vertex = i * 4;
-        indices.set([
-            vertex, vertex + 1, vertex + 2,
-            vertex, vertex + 2, vertex + 3
-        ], i * 6);
+        indices.set([vertex, vertex + 1, vertex + 2, vertex, vertex + 2, vertex + 3], i * 6);
     }
 
     const mesh = new Mesh(device);
@@ -220,6 +234,40 @@ class ProjectedSplatRenderer {
     private depthReduceCompute: Compute | null = null;
     private depthReduceShader: Shader | null = null;
     private depthReduceBindGroupFormat: BindGroupFormat | null = null;
+    private depthReduceSubgroups = false;
+    // the visibility bits (scatterVisibility): one bit per cache entry, set
+    // where a gaussian of the selected layer owns a pixel of the id pass's
+    // target, which is the gaussian a visible-surface drag there would select.
+    // With x-ray off the unselected markers draw for those gaussians alone, so
+    // the markers show what a drag could select. The id pass runs before the
+    // splat pass, so every marker draws from this frame's bits
+    private visibleBits: StorageBuffer;
+    // this frame's: whether the bits are being written (staged by render for
+    // scatterVisibility)
+    private frameFilterVisible = false;
+    // the splat material's depth test, kept while the id pass swaps it
+    private idPassDepthFunc: number = FUNC_LESS;
+    // whether the compact list carries the size-culled tail (the centres draw it)
+    private frameTail = false;
+    // The id pass runs only when its bits could differ from the last ones
+    // it produced (updateIdPass): the view, the target, the drawn set or a
+    // layer's gaussians changed. While the camera or a layer keeps moving it
+    // is skipped and the markers hold the bits from where the move began; the
+    // frame the scene settles on is owed to the scene, which renders it
+    idPassOwed = false;
+    private idValid = false;
+    private readonly idKey = new Float64Array(ID_KEY_SIZE);
+    private readonly frameIdKey = new Float64Array(ID_KEY_SIZE);
+    private idTexture: Texture | null = null;
+    private contentVersion = 0;
+    private idContentVersion = -1;
+    private prevMoved = false;
+    private visibilityCompute: Compute | null = null;
+    private visibilityShader: Shader | null = null;
+    private visibilityBindGroupFormat: BindGroupFormat | null = null;
+    private visibilityTailCompute: Compute | null = null;
+    private visibilityTailShader: Shader | null = null;
+    private visibilityTailBindGroupFormat: BindGroupFormat | null = null;
     private readonly occlusionBlocks = new Vec2();
     private prevValid = false;
     private readonly prevViewProjection = new Mat4();
@@ -229,6 +277,7 @@ class ProjectedSplatRenderer {
     private readonly prevFocal = new Vec2();
     // this frame's, staged by render() for reduceDepth to promote
     private frameStochastic = false;
+    private frameWarped = false;
     private readonly frameView = new Mat4();
     private frameClipZ = [0, 0, 0, 0];
     private readonly frameFocal = new Vec2();
@@ -239,8 +288,24 @@ class ProjectedSplatRenderer {
 
         // indirect only: the survivor count lives on the gpu, so every sort this
         // renderer issues is an indirect dispatch
-        this.sorter = new ComputeRadixSort(this.device, { indirect: true } as any);
+        this.sorter = new ComputeRadixSort(this.device, { indirect: true });
         this.splatCounter = new StorageBuffer(this.device, 8, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
+        this.visibleBits = new StorageBuffer(this.device, 4, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
+
+        // the edits that can change which gaussians own pixels: their state
+        // (removal, locks, the selection), positions, opacity, a layer's
+        // visibility or transform
+        for (const name of [
+            'splat.stateChanged',
+            'splat.positionsChanged',
+            'splat.colorsChanged',
+            'splat.visibility',
+            'splat.moved'
+        ]) {
+            scene.events.on(name, () => {
+                this.contentVersion++;
+            });
+        }
 
         this.material = new ShaderMaterial({
             uniqueName: 'ProjectedSplatMaterial',
@@ -249,7 +314,7 @@ class ProjectedSplatRenderer {
             },
             vertexWGSL: vertexShader,
             fragmentWGSL: fragmentShader,
-            fragmentOutputTypes: ['vec4', 'vec4']
+            fragmentOutputTypes: ['vec4', 'vec4', 'vec4']
         });
         this.material.blendType = BLEND_PREMULTIPLIED;
         this.material.cull = CULLFACE_NONE;
@@ -266,13 +331,14 @@ class ProjectedSplatRenderer {
         this.material.setParameter('showGaussians', 1);
         this.material.setParameter('showSelectedGaussians', 0);
         this.material.setParameter('ringSize', 0);
-        this.material.setParameter('ringSelectionOnly', 0);
+        this.material.setParameter('ringMask', 0);
         this.material.setParameter('ringColor', [0, 0, 0, 0]);
         this.material.setParameter('selectedRingColor', [0, 0, 0, 0]);
         this.material.setParameter('ringsBase', 0);
         this.material.setParameter('ringsCount', 0);
         this.material.setParameter('pickMode', 0);
         this.material.setParameter('pickFootprint', 1);
+        this.material.setParameter('warpStrength', 0);
         this.material.setParameter('cameraParams', [0, 1, 0, 0]);
         this.material.update();
 
@@ -345,7 +411,7 @@ class ProjectedSplatRenderer {
     }
 
     remove(splat: Splat) {
-        const index = this.placements.findIndex(placement => placement.splat === splat);
+        const index = this.placements.findIndex((placement) => placement.splat === splat);
         if (index !== -1) {
             this.placements[index].compute?.destroy();
             this.placements.splice(index, 1);
@@ -356,7 +422,7 @@ class ProjectedSplatRenderer {
     // pick up a change in a splat's live instance count. called after every edit,
     // so it must stay a no-op when nothing moved
     replace(splat: Splat) {
-        const placement = this.placements.find(item => item.splat === splat);
+        const placement = this.placements.find((item) => item.splat === splat);
         if (placement && placement.count !== splat.instances.count) {
             placement.count = splat.instances.count;
             this.layoutDirty = true;
@@ -369,15 +435,19 @@ class ProjectedSplatRenderer {
     // sort are global - which splat is being picked is a shader-side filter - so
     // one call covers a whole multi-splat pick. It also refreshes the indirect
     // args, so the pick draw no longer leans on the previous frame's.
-    renderSortedForPick() {
-        this.render(true);
+    // The caller sets the engine camera to the gesture's frame (Camera.withFrame);
+    // size overrides the target size the projection is laid out for.
+    renderSortedForPick(size?: { width: number; height: number }) {
+        this.render(true, size);
     }
 
-    preparePick(splat: Splat, pickOp: number, depth: boolean) {
+    // footprint is the gesture's selection footprint, passed in rather than
+    // read live so toggling it can't change a finished stroke
+    preparePick(splat: Splat, pickOp: number, depth: boolean, footprint: number) {
         if (this.drawSlot >= 0) {
             this.meshInstance.setIndirect(null, this.drawSlot, 1);
         }
-        const placement = this.placements.find(item => item.splat === splat);
+        const placement = this.placements.find((item) => item.splat === splat);
         this.material.setParameter('pickBase', placement?.entryBase ?? 0);
         this.material.setParameter('pickCount', placement?.count ?? 0);
         this.material.setParameter('pickOp', pickOp);
@@ -386,7 +456,6 @@ class ProjectedSplatRenderer {
         // (centers mode) the id pass is the full-size occlusion surface for the
         // visibility compute, and depth estimation always uses true footprints,
         // so both render at 1
-        const footprint = (this.scene.events.invoke('selection.footprint') as number) ?? 1;
         this.material.setParameter('pickFootprint', depth || footprint === 0 ? 1 : footprint);
     }
 
@@ -435,18 +504,32 @@ class ProjectedSplatRenderer {
             new BindTextureFormat('transformA', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false),
             new BindTextureFormat('transformB', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_FLOAT, false),
             new BindTextureFormat('splatColor', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_FLOAT, false),
-            new BindTextureFormat('transformPalette', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UNFILTERABLE_FLOAT, false),
+            new BindTextureFormat(
+                'transformPalette',
+                SHADERSTAGE_COMPUTE,
+                undefined,
+                SAMPLETYPE_UNFILTERABLE_FLOAT,
+                false
+            ),
             new BindTextureFormat('colorPalette', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UNFILTERABLE_FLOAT, false)
         ];
         if (bands > 0) {
-            textureFormats.push(new BindTextureFormat('splatSH_1to3', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false));
+            textureFormats.push(
+                new BindTextureFormat('splatSH_1to3', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false)
+            );
         }
         if (bands > 1) {
-            textureFormats.push(new BindTextureFormat('splatSH_4to7', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false));
-            textureFormats.push(new BindTextureFormat('splatSH_8to11', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false));
+            textureFormats.push(
+                new BindTextureFormat('splatSH_4to7', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false)
+            );
+            textureFormats.push(
+                new BindTextureFormat('splatSH_8to11', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false)
+            );
         }
         if (bands > 2) {
-            textureFormats.push(new BindTextureFormat('splatSH_12to15', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false));
+            textureFormats.push(
+                new BindTextureFormat('splatSH_12to15', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false)
+            );
         }
 
         const uniformBufferFormat = new UniformBufferFormat(this.device, [
@@ -473,8 +556,12 @@ class ProjectedSplatRenderer {
             new UniformFormat('selectionEnabled', UNIFORMTYPE_UINT),
             new UniformFormat('pickOp', UNIFORMTYPE_INT),
             new UniformFormat('minPixelSize', UNIFORMTYPE_FLOAT),
+            new UniformFormat('antiAlias', UNIFORMTYPE_UINT),
             new UniformFormat('near', UNIFORMTYPE_FLOAT),
             new UniformFormat('far', UNIFORMTYPE_FLOAT),
+            new UniformFormat('radialSort', UNIFORMTYPE_UINT),
+            new UniformFormat('sortKeyMinBits', UNIFORMTYPE_INT),
+            new UniformFormat('sortKeyScale', UNIFORMTYPE_FLOAT),
             new UniformFormat('capacity', UNIFORMTYPE_UINT),
             new UniformFormat('keepCulled', UNIFORMTYPE_UINT),
             new UniformFormat('minContribution', UNIFORMTYPE_FLOAT),
@@ -487,7 +574,11 @@ class ProjectedSplatRenderer {
             new UniformFormat('occlusionBlocksX', UNIFORMTYPE_UINT),
             new UniformFormat('occlusionBlocksY', UNIFORMTYPE_UINT),
             new UniformFormat('occlusionBlock', UNIFORMTYPE_FLOAT),
-            new UniformFormat('occlusionEnabled', UNIFORMTYPE_UINT)
+            new UniformFormat('occlusionEnabled', UNIFORMTYPE_UINT),
+            new UniformFormat('viewMode', UNIFORMTYPE_UINT),
+            new UniformFormat('viewProp', UNIFORMTYPE_UINT),
+            new UniformFormat('viewRange', UNIFORMTYPE_VEC2),
+            new UniformFormat('viewColor', UNIFORMTYPE_VEC4)
         ]);
         const bindGroupFormat = new BindGroupFormat(this.device, [
             new BindStorageBufferFormat('sortKeys', SHADERSTAGE_COMPUTE),
@@ -508,7 +599,7 @@ class ProjectedSplatRenderer {
             cshader: projectedSplatProjector(bands),
             computeBindGroupFormat: bindGroupFormat,
             computeUniformBufferFormats: { uniforms: uniformBufferFormat }
-        } as any);
+        });
         variant = { shader, bindGroupFormat, uniformBufferFormat };
         this.variants.set(bands, variant);
         return variant;
@@ -519,7 +610,11 @@ class ProjectedSplatRenderer {
     private getCompute(placement: Placement, bands: number) {
         if (!placement.compute || placement.bands !== bands) {
             placement.compute?.destroy();
-            placement.compute = new Compute(this.device, this.getVariant(bands).shader, `ProjectedSplatProjector-${bands}`);
+            placement.compute = new Compute(
+                this.device,
+                this.getVariant(bands).shader,
+                `ProjectedSplatProjector-${bands}`
+            );
             placement.bands = bands;
         }
         return placement.compute;
@@ -548,7 +643,7 @@ class ProjectedSplatRenderer {
                 cshader: projectedSplatIndirectArgs(INSTANCE_SIZE),
                 computeBindGroupFormat: bindGroupFormat,
                 computeUniformBufferFormats: { uniforms: uniformBufferFormat }
-            } as any);
+            });
             this.argsBindGroupFormat = bindGroupFormat;
             this.argsCompute = new Compute(this.device, this.argsShader, 'ProjectedSplatIndirectArgs');
         }
@@ -568,8 +663,10 @@ class ProjectedSplatRenderer {
         const ratio = gpuMs / this.motionBudgetMs;
         const factor = Math.min(1.2, Math.max(0.85, 1 + 0.5 * (ratio - 1)));
         if (ratio > 1.05) {
-            this.motionContribution = Math.min(MOTION_CONTRIBUTION_MAX,
-                Math.max(MOTION_CONTRIBUTION_STEP, this.motionContribution * factor));
+            this.motionContribution = Math.min(
+                MOTION_CONTRIBUTION_MAX,
+                Math.max(MOTION_CONTRIBUTION_STEP, this.motionContribution * factor)
+            );
         } else if (ratio < 0.9) {
             this.motionContribution *= factor;
             if (this.motionContribution < MOTION_CONTRIBUTION_STEP) {
@@ -578,9 +675,17 @@ class ProjectedSplatRenderer {
         }
     }
 
-    // one workgroup per block of the depth buffer, writing the block's max
+    // Reduce each depth block to its maximum, batching four blocks with subgroups.
     private getDepthReduceCompute() {
         if (!this.depthReduceCompute) {
+            const device = this.device;
+            // Pin 32 lanes so each subgroup owns exactly one 8x8 block.
+            this.depthReduceSubgroups =
+                device.supportsSubgroups &&
+                device.supportsSubgroupSizeControl &&
+                device.supportsSubgroupId &&
+                device.minSubgroupSize <= 32 &&
+                device.maxSubgroupSize >= 32;
             const uniformBufferFormat = new UniformBufferFormat(this.device, [
                 new UniformFormat('width', UNIFORMTYPE_UINT),
                 new UniformFormat('height', UNIFORMTYPE_UINT),
@@ -595,10 +700,10 @@ class ProjectedSplatRenderer {
             this.depthReduceShader = new Shader(this.device, {
                 name: 'ProjectedSplatDepthReduce',
                 shaderLanguage: SHADERLANGUAGE_WGSL,
-                cshader: projectedSplatDepthReduce(OCCLUSION_BLOCK),
+                cshader: projectedSplatDepthReduce(OCCLUSION_BLOCK, this.depthReduceSubgroups),
                 computeBindGroupFormat: bindGroupFormat,
                 computeUniformBufferFormats: { uniforms: uniformBufferFormat }
-            } as any);
+            });
             this.depthReduceBindGroupFormat = bindGroupFormat;
             this.depthReduceCompute = new Compute(this.device, this.depthReduceShader, 'ProjectedSplatDepthReduce');
         }
@@ -623,7 +728,8 @@ class ProjectedSplatRenderer {
     // max-depth map and promote this frame's matrices for the next frame's
     // projector; otherwise the map goes stale
     reduceDepth() {
-        const depthBuffer = this.scene.camera.mainTarget?.depthBuffer;
+        const camera = this.scene.camera;
+        const depthBuffer = (this.frameWarped ? camera.warpTarget : camera.mainTarget)?.depthBuffer;
         if (!this.frameStochastic || !this.occlusionCull || !this.depthMax || !depthBuffer) {
             this.prevValid = false;
             return;
@@ -635,7 +741,10 @@ class ProjectedSplatRenderer {
         compute.setParameter('height', depthBuffer.height);
         compute.setParameter('blocksX', this.occlusionBlocks.x);
         compute.setParameter('pad0', 0);
-        compute.setupDispatch(this.occlusionBlocks.x, this.occlusionBlocks.y);
+        compute.setupDispatch(
+            Math.ceil(this.occlusionBlocks.x / (this.depthReduceSubgroups ? 4 : 1)),
+            this.occlusionBlocks.y
+        );
         this.device.computeDispatch([compute], 'ProjectedSplatDepthReduce');
         this.prevViewProjection.copy(this.viewProjection);
         this.prevView.copy(this.frameView);
@@ -672,7 +781,7 @@ class ProjectedSplatRenderer {
                 cshader: footprintIntersect,
                 computeBindGroupFormat: bindGroupFormat,
                 computeUniformBufferFormats: { uniforms: uniformBufferFormat }
-            } as any);
+            });
             this.footprintBindGroupFormat = bindGroupFormat;
             this.footprintCompute = new Compute(this.device, this.footprintShader, 'FootprintIntersect');
         }
@@ -686,30 +795,34 @@ class ProjectedSplatRenderer {
     // layers, like the centers intersect, but by footprint instead of center.
     async footprintIntersect(
         splat: Splat,
-        region: { y0: number, y1: number, intervals: Uint32Array },
-        footprint: number
+        region: { y0: number; y1: number; intervals: Uint32Array },
+        footprint: number,
+        frame: CameraFrame
     ): Promise<Uint8Array | null> {
-        const placement = this.placements.find(item => item.splat === splat);
+        const placement = this.placements.find((item) => item.splat === splat);
         if (!placement) {
             return null;
         }
 
-        // re-project so the cache matches the current camera even if no frame
-        // rendered since it moved
-        this.renderSortedForPick();
+        // re-project under the gesture's frame and target size, so the cache
+        // matches the region's pixel space even if the camera moved or the
+        // viewport resized since the stroke
+        this.scene.camera.withFrame(frame, () => this.renderSortedForPick(frame.target));
 
         const byteSize = maskByteSize(placement.count);
         if (!this.footprintOutput || this.footprintOutput.byteSize !== byteSize) {
             this.footprintOutput?.destroy();
             this.footprintOutput = new StorageBuffer(
-                this.device, byteSize, BUFFERUSAGE_COPY_DST | BUFFERUSAGE_COPY_SRC);
+                this.device,
+                byteSize,
+                BUFFERUSAGE_COPY_DST | BUFFERUSAGE_COPY_SRC
+            );
         }
         this.footprintOutput.clear();
 
         if (!this.footprintIntervals || this.footprintIntervals.byteSize < region.intervals.byteLength) {
             this.footprintIntervals?.destroy();
-            this.footprintIntervals = new StorageBuffer(
-                this.device, region.intervals.byteLength, BUFFERUSAGE_COPY_DST);
+            this.footprintIntervals = new StorageBuffer(this.device, region.intervals.byteLength, BUFFERUSAGE_COPY_DST);
         }
         this.footprintIntervals.write(0, region.intervals, 0, region.intervals.length);
 
@@ -721,7 +834,7 @@ class ProjectedSplatRenderer {
         compute.setParameter('cacheA', this.cacheA);
         compute.setParameter('cacheB', this.cacheB);
         compute.setParameter('cacheWidth', this.cacheWidth);
-        compute.setParameter('viewport', [this.scene.targetSize.width, this.scene.targetSize.height]);
+        compute.setParameter('viewport', [frame.target.width, frame.target.height]);
         compute.setParameter('entryBase', placement.entryBase);
         compute.setParameter('entryCount', placement.count);
         compute.setParameter('regionY0', region.y0);
@@ -733,8 +846,8 @@ class ProjectedSplatRenderer {
         this.device.computeDispatch([compute], 'footprintIntersect');
 
         const readback = this.footprintOutput.read(0, byteSize, null, false);
-        (this.device as any).submit();
-        return await readback as Uint8Array;
+        (this.device as WebgpuGraphicsDevice).submit();
+        return (await readback) as Uint8Array;
     }
 
     private rebuildLayout() {
@@ -781,11 +894,7 @@ class ProjectedSplatRenderer {
                     mipmaps: false,
                     storage: true
                 });
-                this.sortKeys = new StorageBuffer(
-                    this.device,
-                    count * 4,
-                    BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST
-                );
+                this.sortKeys = new StorageBuffer(this.device, count * 4, BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST);
                 this.compactEntries = new StorageBuffer(
                     this.device,
                     count * 4,
@@ -793,6 +902,13 @@ class ProjectedSplatRenderer {
                 );
                 this.sorter.capacity = count;
             }
+            this.visibleBits.destroy();
+            this.visibleBits = new StorageBuffer(
+                this.device,
+                Math.max(1, Math.ceil(count / 32)) * 4,
+                BUFFERUSAGE_COPY_SRC | BUFFERUSAGE_COPY_DST
+            );
+            this.idValid = false;
             this.motionContribution = 0;
         }
 
@@ -806,18 +922,23 @@ class ProjectedSplatRenderer {
         this.layoutDirty = false;
     }
 
-    render(forPick = false) {
+    render(forPick = false, size?: { width: number; height: number }) {
         if (this.layoutDirty) {
             this.rebuildLayout();
         }
         if (this.capacity === 0 || !this.sortKeys || !this.compactEntries || !this.cacheA || !this.cacheB) {
             this.centersEntity.enabled = false;
             this.frameStochastic = false;
+            // nothing to draw, so no id pass is owed (updateIdPass never runs)
+            this.idValid = false;
+            this.idPassOwed = false;
             return;
         }
 
         const start = performance.now();
-        const { camera, targetSize, events } = this.scene;
+        const { camera, events } = this.scene;
+        // a footprint pick lays the projection out for its gesture's target size
+        const targetSize = size ?? this.scene.targetSize;
         const cameraComponent = camera.camera;
         const view = cameraComponent.viewMatrix;
         // match the depth convention of engine-drawn meshes: the forward
@@ -825,7 +946,11 @@ class ProjectedSplatRenderer {
         // splat depth must be produced with the same transform to test
         // correctly against the depth they write (grid, tool overlays)
         const proj = Camera.applyShaderProjectionTransform(
-            cameraComponent.projectionMatrix, this.shaderProjection, false, this.device.isWebGPU);
+            cameraComponent.projectionMatrix,
+            this.shaderProjection,
+            false,
+            this.device.isWebGPU
+        );
         this.viewProjection.mul2(proj, view);
         const cameraPosition = camera.mainCamera.getPosition();
         const projection = cameraComponent.projectionMatrix.data;
@@ -839,28 +964,45 @@ class ProjectedSplatRenderer {
         const unselectedColor = events.invoke('unselectedClr');
         const lockedColor = events.invoke('lockedClr');
         const viewBands = events.invoke('view.bands') as number;
+        const antiAlias = events.invoke('view.antiAlias');
         // Size culling is visual only: selection and depth queries need every footprint.
-        const minPixelSize = forPick ? 0 : (events.invoke('view.minPixelSize') as number) ?? 0;
+        const minPixelSize = forPick ? 0 : ((events.invoke('view.minPixelSize') as number) ?? 0);
 
         // the centres overlay draws the selected layer's centres from this
-        // frame's projection: all of them in the edit view with centres on,
-        // otherwise the selection's alone
+        // frame's projection: the unselected ones while the markers (tab) are
+        // up with centres on, the selected ones with selection centres on.
+        // Each overlay takes a group mask: bit 0 unselected, bit 1 selected
         const editView = events.invoke('view.editView');
         const centerSize = events.invoke('view.centerSize') as number;
-        const showAllCenters = events.invoke('view.centers') && editView;
-        const showSelectedCenters = events.invoke('view.selectionCenters') &&
-            (selectedSplat?.instances.numSelected ?? 0) > 0;
+        const numSelected = selectedSplat?.instances.numSelected ?? 0;
+        const showUnselectedCenters = events.invoke('view.centers') && editView;
+        const showSelectedCenters = events.invoke('view.selectionCenters') && numSelected > 0;
+        const centersMask = (showUnselectedCenters ? 1 : 0) | (showSelectedCenters ? 2 : 0);
         // centres draw opaque over the overdraw view's fragment counts, so a
         // selection would blank the heat map under its dots: skip them there
-        const showCenters = !!selectedSplat && camera.renderOverlays && centerSize > 0 &&
-            !this.scene.overdrawRender && (showAllCenters || showSelectedCenters);
-        // rings likewise: every ring in the edit view with rings on, otherwise
-        // the selection's alone. Decided here because the projector exempts
-        // ringed splats from the contribution cull
-        const showAllRings = events.invoke('view.rings') && editView;
-        const showSelectedRings = events.invoke('view.selectionRings') &&
-            (selectedSplat?.instances.numSelected ?? 0) > 0;
-        const showRings = showAllRings || showSelectedRings;
+        const showCenters =
+            !!selectedSplat &&
+            camera.renderOverlays &&
+            centerSize > 0 &&
+            !this.scene.overdrawRender &&
+            centersMask !== 0;
+        // rings likewise. Decided here because the projector exempts ringed
+        // splats from the contribution cull
+        const showUnselectedRings = events.invoke('view.rings') && editView;
+        const showSelectedRings = events.invoke('view.selectionRings') && numSelected > 0;
+        const ringsMask = (showUnselectedRings ? 1 : 0) | (showSelectedRings ? 2 : 0);
+        const showRings = ringsMask !== 0;
+        // x-ray off: the unselected markers draw only for the gaussians a drag
+        // could select from this camera (scatterVisibility, after the id pass).
+        // The selected markers are never filtered, so only the unselected group
+        // decides whether the pass is needed. A frame without the id pass (the
+        // warp path) draws them all rather than filter by stale bits
+        const filterVisible =
+            !!events.invoke('selection.useDepth') &&
+            editView &&
+            !!selectedSplat &&
+            camera.visibilityIds &&
+            ((centersMask | ringsMask) & 1) !== 0;
 
         // the colour panel's uncommitted grade, previewed on the layer it targets.
         // Packed once per frame: it is the same for every placement, only the
@@ -875,6 +1017,10 @@ class ProjectedSplatRenderer {
         // blended when the scene settles (driven by Scene.onUpdate)
         this.setStochastic(this.scene.movingRender && !forPick);
         this.setOverdraw(this.scene.overdrawRender);
+        this.material.setParameter(
+            'warpStrength',
+            this.scene.warpedRender ? this.scene.stochastic.warpStrength - 1 : 0
+        );
 
         // the occlusion cull reads the previous stochastic frame's map, which
         // a sorted frame or a resize in between has invalidated. An edit to the
@@ -882,10 +1028,48 @@ class ProjectedSplatRenderer {
         // against the depth of what moved or vanished, their own included -
         // and a projection switch changes its depth mapping; both skip the
         // cull, and the frame writes a fresh map
-        this.updateDepthMap(targetSize.width, targetSize.height);
+        // the live size: a pick-size projection must not reallocate the map
+        this.updateDepthMap(this.scene.targetSize.width, this.scene.targetSize.height);
         const isOrtho = cameraComponent.projection === 1;
-        const occlusion = this.stochastic && this.occlusionCull && this.prevValid &&
-            !this.scene.editedRender && this.prevClipZ[2] === (isOrtho ? 1 : 0);
+        const occlusion =
+            this.stochastic &&
+            this.occlusionCull &&
+            this.prevValid &&
+            !this.scene.editedRender &&
+            this.prevClipZ[2] === (isOrtho ? 1 : 0);
+
+        // radial sorting orders by distance to the camera instead of depth along
+        // its forward axis. Orthographic rays are parallel, so depth is the only
+        // order there. The projector keeps splats whose centres are off-screen
+        // but whose footprints reach it, so the frustum does not bound their
+        // distance; the scene bound does: no centre lies farther than the
+        // bound's centre plus its radius
+        const radialSort = !isOrtho && events.invoke('view.sortMode') === 'radial';
+        const bound = this.scene.bound;
+        const sortFar = radialSort
+            ? cameraPosition.distance(bound.center) + bound.halfExtents.length()
+            : cameraComponent.farClip;
+
+        // perspective sort keys are spaced by log distance, as in the engine's
+        // projector: they span the bit patterns of the distances from ten
+        // doublings inside the near clip out to sortFar, squared for radial
+        // (see the projector shader). Orthographic keys stay linear
+        let sortKeyMinBits = 0;
+        let sortKeyScale = 0;
+        if (!isOrtho) {
+            const nearDist = cameraComponent.nearClip / 1024;
+            sortKeyMinBits = toFloatBits(radialSort ? nearDist * nearDist : nearDist);
+            const bitsRange = toFloatBits(radialSort ? sortFar * sortFar : sortFar) - sortKeyMinBits;
+            sortKeyScale = bitsRange > 0 ? ((1 << SORT_KEY_BITS) - 1) / bitsRange : 0;
+        }
+
+        // a radial sort's order for the id pass's depth (see the splat shader)
+        this.material.setParameter('idDepthParams', [
+            radialSort ? 1 : 0,
+            projection[0],
+            projection[5],
+            radialSort ? 1 / (sortFar * sortFar) : 0
+        ]);
 
         let ringsBase = 0;
         let ringsCount = 0;
@@ -903,9 +1087,14 @@ class ProjectedSplatRenderer {
             const compute = this.getCompute(placement, bands);
             const selectionEnabled = selectedSplat === splat && camera.renderOverlays;
             // only the layer the panel is editing previews, and an empty selection
-            // means the whole layer - the rule SplatsColorOp applies
-            const previewMode = (pending && selectedSplat === splat) ?
-                (instances.numSelected === 0 ? 2 : 1) : 0;
+            // means the whole layer - the rule SplatsColorOp applies. Analysis
+            // views show committed data only, the values get_histogram measures
+            const previewMode =
+                pending && selectedSplat === splat && !this.scene.viewOverride
+                    ? instances.numSelected === 0
+                        ? 2
+                        : 1
+                    : 0;
 
             if (selectionEnabled) {
                 ringsBase = placement.entryBase;
@@ -959,23 +1148,32 @@ class ProjectedSplatRenderer {
             compute.setParameter('selectionEnabled', selectionEnabled ? 1 : 0);
             compute.setParameter('pickOp', -1);
             compute.setParameter('minPixelSize', minPixelSize);
+            compute.setParameter(
+                'antiAlias',
+                effectiveModel(splat.resource.model, antiAlias) === 'antialiased' ? 1 : 0
+            );
             compute.setParameter('near', cameraComponent.nearClip);
-            compute.setParameter('far', cameraComponent.farClip);
+            compute.setParameter('far', sortFar);
+            compute.setParameter('radialSort', radialSort ? 1 : 0);
+            compute.setParameter('sortKeyMinBits', sortKeyMinBits);
+            compute.setParameter('sortKeyScale', sortKeyScale);
             compute.setParameter('capacity', this.capacity);
             // culled splats of the selected layer stay projected while the
             // centres overlay is up, so their centres still draw
             compute.setParameter('keepCulled', showCenters && selectedSplat === splat ? 1 : 0);
             compute.setParameter('minContribution', this.stochastic ? this.motionContribution : 0);
             // rings draw from the survivor list, so the projector never culls a
-            // splat whose ring would show: the whole layer in rings mode, the
-            // selection alone with selection rings
-            let keepRings = 0;
-            if (selectionEnabled && showAllRings) {
-                keepRings = 2;
-            } else if (selectionEnabled && showSelectedRings) {
-                keepRings = 1;
-            }
-            compute.setParameter('keepRings', keepRings);
+            // splat whose ring would show: the groups with rings on, as a mask
+            compute.setParameter('keepRings', selectionEnabled ? ringsMask : 0);
+            // render_view's analysis views
+            const viewOverride = this.scene.viewOverride;
+            compute.setParameter('viewMode', viewOverride ? VIEW_MODES[viewOverride.mode] : 0);
+            compute.setParameter('viewProp', viewOverride?.prop ?? 0);
+            compute.setParameter('viewRange', viewOverride?.range ?? [0, 1]);
+            compute.setParameter(
+                'viewColor',
+                viewOverride?.layerColors?.get(splat.uid) ?? viewOverride?.color ?? [1, 1, 1, 1]
+            );
             compute.setParameter('prevDepthMax', this.depthMax);
             compute.setParameter('prevViewProj', this.prevViewProjection.data);
             compute.setParameter('prevView', this.prevView.data);
@@ -997,19 +1195,19 @@ class ProjectedSplatRenderer {
         // slots are recycled at frame end, so they are claimed fresh every frame.
         const sortInfo = this.sorter.prepareIndirect();
         // two consecutive slots: the gaussian draw, then the centres draw
-        const drawSlot = (this.device as any).getIndirectDrawSlot(2);
+        const drawSlot = this.device.getIndirectDrawSlot(2);
         this.drawSlot = drawSlot;
-        const sortSlotBase = (this.device as any).getIndirectDispatchSlot(sortInfo[0]);
+        const sortSlotBase = this.device.getIndirectDispatchSlot(sortInfo[0]);
         const args = this.getArgsCompute();
         args.setParameter('splatCounter', this.splatCounter);
-        args.setParameter('indirectDrawArgs', (this.device as any).indirectDrawBuffer);
-        args.setParameter('indirectDispatchArgs', (this.device as any).indirectDispatchBuffer);
+        args.setParameter('indirectDrawArgs', this.device.indirectDrawBuffer);
+        args.setParameter('indirectDispatchArgs', this.device.indirectDispatchBuffer);
         args.setParameter('drawSlot', drawSlot);
         args.setParameter('indexCount', INSTANCE_SIZE * 6);
         args.setParameter('sortSlotBase', sortSlotBase);
         args.setParameter('centersDrawSlot', drawSlot + 1);
         // sorter-owned Uint32Array, uploaded as a vec4u - setParameter's types only cover f32 arrays
-        args.setParameter('sortIndirectInfo', sortInfo as any);
+        args.setParameter('sortIndirectInfo', sortInfo as unknown as Float32Array);
         args.setupDispatch(1, 1);
         this.device.computeDispatch([args], 'ProjectedSplatIndirectArgs');
         this.meshInstance.setIndirect(null, drawSlot, 1);
@@ -1033,8 +1231,15 @@ class ProjectedSplatRenderer {
             // splatCounter, and compactEntries seeds the payload so the sorted
             // output is cache entry indices, exactly as before compaction
             const sortedIndices = this.sorter.sortIndirect(
-                this.sortKeys, this.capacity, sortBits, sortSlotBase,
-                this.splatCounter, this.compactEntries, true, true);
+                this.sortKeys,
+                this.capacity,
+                sortBits,
+                sortSlotBase,
+                this.splatCounter,
+                this.compactEntries,
+                true,
+                true
+            );
             this.material.setParameter('sortedIndices', sortedIndices);
         }
         this.material.setParameter('cacheA', this.cacheA);
@@ -1048,47 +1253,51 @@ class ProjectedSplatRenderer {
         // the 20% back this frame; the transform handler disables that pass
         // for the length of a drag
         this.material.setParameter('selectionUnderlay', this.scene.underlay.enabled ? 1 : 0);
-        // the edit view switch (tab) shows the raw scene: gaussians render
-        // regardless of the profile flag and the non-selection rings hide
-        this.material.setParameter('showGaussians', events.invoke('view.gaussians') || !editView || pending ? 1 : 0);
-        this.material.setParameter('showSelectedGaussians', events.invoke('view.selectionColor') && !pending ? 1 : 0);
-        this.material.setParameter('ringSize', showRings ? events.invoke('view.ringSize') * 0.01 : 0);
-        this.material.setParameter('ringSelectionOnly', showAllRings ? 0 : 1);
-        // the colour alphas carry blend weights, not opacity. The gaussian
-        // tints blend the fill from the splat's own colour toward the flat
-        // unselected colour, then toward the selection colour; the vertex
-        // shader applies them inside the selection entry range (ringsBase /
-        // ringsCount), which stands in for the projector's per-placement
-        // selectionEnabled
-        this.material.setParameter('selectedColor', events.invoke('view.selectionColor') && !pending ? [
-            selectedColor.r,
-            selectedColor.g,
-            selectedColor.b,
-            events.invoke('view.splatsSelectionBlend') * (selectedSplat?.selectionAlpha ?? 1)
-        ] : [0, 0, 0, 0]);
-        this.material.setParameter('unselectedColor', !pending ? [
-            unselectedColor.r,
-            unselectedColor.g,
-            unselectedColor.b,
-            events.invoke('view.splatsColorBlend')
-        ] : [0, 0, 0, 0]);
-        // the ring blends start from the splat's own colour too, so they stay
+        // the fill hides only in the markers-only view; a colour preview draws
+        // both groups so the grade can be seen
+        const showGaussians = events.invoke('view.gaussians') || pending ? 1 : 0;
+        this.material.setParameter('showGaussians', showGaussians);
+        this.material.setParameter('showSelectedGaussians', showGaussians);
+        const ringSize = showRings ? events.invoke('view.ringSize') * 0.01 : 0;
+        this.material.setParameter('ringSize', ringSize);
+        this.material.setParameter('ringMask', ringsMask);
+        this.material.setParameter('visible', this.visibleBits);
+        this.material.setParameter('visibleOnly', filterVisible ? 1 : 0);
+        // the colour alphas carry blend weights, not opacity. The selection
+        // tint blends the selected gaussians' fill toward the selection colour;
+        // the vertex shader applies it inside the selection entry range
+        // (ringsBase / ringsCount), which stands in for the projector's
+        // per-placement selectionEnabled
+        this.material.setParameter(
+            'selectedColor',
+            events.invoke('view.selectionColor') && !pending
+                ? [selectedColor.r, selectedColor.g, selectedColor.b, selectedSplat?.selectionAlpha ?? 1]
+                : [0, 0, 0, 0]
+        );
+        // the unselected markers take the flat colour or the gaussians' own,
+        // one switch per marker; selected markers always the selection colour.
+        // The ring blends start from the splat's own colour, so they stay
         // independent of the gaussian tints
         this.material.setParameter('ringColor', [
             unselectedColor.r,
             unselectedColor.g,
             unselectedColor.b,
-            events.invoke('view.ringsColorBlend')
+            events.invoke('view.tintRings') ? 1 : 0
         ]);
         this.material.setParameter('selectedRingColor', [
             selectedColor.r,
             selectedColor.g,
             selectedColor.b,
-            events.invoke('view.selectionRings') ? events.invoke('view.ringsSelectionBlend') * (selectedSplat?.selectionAlpha ?? 1) : 0
+            events.invoke('view.selectionRings') ? (selectedSplat?.selectionAlpha ?? 1) : 0
         ]);
         this.material.setParameter('ringsBase', ringsBase);
         this.material.setParameter('ringsCount', ringsCount);
-        this.material.setParameter('cameraParams', [1 / cameraComponent.farClip, cameraComponent.farClip, cameraComponent.nearClip, cameraComponent.projection]);
+        this.material.setParameter('cameraParams', [
+            1 / cameraComponent.farClip,
+            cameraComponent.farClip,
+            cameraComponent.nearClip,
+            cameraComponent.projection
+        ]);
         // clip z is affine in view depth for perspective/ortho projections:
         // z = -m22 * depth + m23, taken from the WebGPU-transformed projection
         const shaderProj = this.shaderProjection.data;
@@ -1096,8 +1305,14 @@ class ProjectedSplatRenderer {
         this.material.setParameter('clipZParams', clipZParams);
         // staged for reduceDepth, which runs after the splat pass
         this.frameStochastic = this.stochastic;
+        this.frameWarped = this.stochastic && this.scene.warpedRender;
         this.frameView.copy(view);
-        this.frameClipZ = clipZParams;
+        this.frameClipZ = [
+            clipZParams[0],
+            clipZParams[1],
+            clipZParams[2],
+            this.frameWarped ? this.scene.stochastic.warpStrength - 1 : 0
+        ];
         this.frameFocal.set(focal[0], focal[1]);
 
         // the centres overlay reads this frame's projection through the same
@@ -1118,14 +1333,229 @@ class ProjectedSplatRenderer {
             centers.setParameter('centersBase', ringsBase);
             centers.setParameter('centersCount', ringsCount);
             centers.setParameter('centerSize', centerSize * window.devicePixelRatio);
-            centers.setParameter('selectionOnly', showAllCenters ? 0 : 1);
-            centers.setParameter('selectionCenters', events.invoke('view.selectionCenters') ? 1 : 0);
-            centers.setParameter('colorBlend', events.invoke('view.centersColorBlend'));
-            centers.setParameter('selectionBlend', events.invoke('view.centersSelectionBlend'));
+            centers.setParameter('drawMask', centersMask);
+            centers.setParameter('visible', this.visibleBits);
+            centers.setParameter('visibleOnly', filterVisible ? 1 : 0);
+            centers.setParameter('colorBlend', events.invoke('view.tintCenters') ? 1 : 0);
             centers.setParameter('selectedClr', [selectedColor.r, selectedColor.g, selectedColor.b, selectedColor.a]);
-            centers.setParameter('unselectedClr', [unselectedColor.r, unselectedColor.g, unselectedColor.b, unselectedColor.a]);
+            centers.setParameter('unselectedClr', [
+                unselectedColor.r,
+                unselectedColor.g,
+                unselectedColor.b,
+                unselectedColor.a
+            ]);
+        }
+        // staged for scatterVisibility, which runs after the id pass
+        if (!forPick) {
+            this.frameFilterVisible = filterVisible && ringsCount > 0;
+            this.frameTail = showCenters;
+            const key = this.frameIdKey;
+            key.set(this.viewProjection.data);
+            key[16] = targetSize.width;
+            key[17] = targetSize.height;
+            key[18] = ringsBase;
+            key[19] = ringsCount;
+            key[20] = ringsMask;
+            key[21] = ringSize;
+            key[22] = radialSort ? 1 : 0;
+            key[23] = this.stochastic ? 1 : 0;
+            key[24] = showCenters ? 1 : 0;
+            // the size cull and the anti-aliased dilation decide which
+            // footprints reach the id pass, and how large
+            key[25] = minPixelSize;
+            key[26] =
+                selectedSplat && effectiveModel(selectedSplat.resource.model, antiAlias) === 'antialiased' ? 1 : 0;
+            // the colour panel's previewed transparency scales the selected
+            // layer's opacity, and a gaussian previewed to zero drops out (the
+            // pick previews it too); the other grade terms leave ownership be
+            key[27] = pending && !this.scene.viewOverride ? this.previewTerms.transparency : 1;
+            this.updateIdPass();
         }
         this.submissionCpuMs = performance.now() - start;
+    }
+
+    // Whether this frame runs the id pass (Camera enables it whenever x-ray
+    // off wants the bits; this turns it off when they would not change): the
+    // first frame of a move runs it, the frames that continue the move skip
+    // it, and the frame the scene settles on runs it again. A move is the
+    // camera's or a layer's (a gizmo drag, say)
+    private updateIdPass() {
+        const { scene } = this;
+        const camera = scene.camera;
+        const moved = scene.cameraChanged || scene.elementsChanged;
+        const moving = moved && this.prevMoved;
+        this.prevMoved = moved;
+        if (!camera.visibilityIds || !this.frameFilterVisible) {
+            this.idValid = false;
+            this.idPassOwed = false;
+            camera.idClearPass.enabled = false;
+            camera.idPass.enabled = false;
+            camera.visibilityPass.enabled = false;
+            return;
+        }
+        let changed =
+            !this.idValid ||
+            camera.visibilityBuffer !== this.idTexture ||
+            this.contentVersion !== this.idContentVersion;
+        for (let i = 0; i < ID_KEY_SIZE && !changed; i++) {
+            changed = this.frameIdKey[i] !== this.idKey[i];
+        }
+        const run = changed && !moving;
+        camera.idClearPass.enabled = run;
+        camera.idPass.enabled = run;
+        camera.visibilityPass.enabled = run;
+        if (run) {
+            this.idValid = true;
+            this.idKey.set(this.frameIdKey);
+            this.idTexture = camera.visibilityBuffer;
+            this.idContentVersion = this.contentVersion;
+        }
+        // owed only while the bits are stale: a move that returns to the
+        // cached view clears the debt with no pass
+        this.idPassOwed = changed && !run;
+    }
+
+    // whether this frame should run the id pass: x-ray off, with the markers
+    // up and a layer selected. Camera asks before the frame
+    visibilityWanted() {
+        const { events, camera } = this.scene;
+        return (
+            camera.renderOverlays &&
+            !!events.invoke('selection') &&
+            !!events.invoke('selection.useDepth') &&
+            !!events.invoke('view.editView')
+        );
+    }
+
+    // the id pass draws the splat material as its opaque, depth-writing id
+    // variant (the splat shader's ID_PASS), restored after the pass. The test
+    // is strict so that of two footprints at equal depth the first drawn, the
+    // nearer in the front-to-back order, keeps the pixel
+    beginIdPass() {
+        this.idPassDepthFunc = this.material.depthFunc;
+        this.material.setDefine('ID_PASS', '');
+        this.material.blendType = BLEND_NONE;
+        this.material.depthWrite = true;
+        this.material.depthFunc = FUNC_LESS;
+        this.material.update();
+    }
+
+    endIdPass() {
+        this.material.setDefine('ID_PASS', undefined);
+        this.material.blendType = this.stochastic ? BLEND_NONE : BLEND_PREMULTIPLIED;
+        this.material.depthWrite = this.stochastic;
+        this.material.depthFunc = this.idPassDepthFunc;
+        this.material.update();
+    }
+
+    // Camera's compute pass after the id pass: scatter its target into the
+    // bits, which the splat pass's rings and the centres then read
+    scatterVisibility() {
+        if (this.frameFilterVisible) {
+            this.scatterBits();
+        }
+    }
+
+    // Camera's compute pass between the splat and gizmo passes
+    afterSplatPass() {
+        this.reduceDepth();
+    }
+
+    // clear the bits and scatter the id pass's target into them; false if
+    // there is no target to read
+    private scatterBits() {
+        const { scene, device } = this;
+        const idTexture = scene.camera.visibilityBuffer;
+        if (!idTexture) {
+            return false;
+        }
+        this.visibleBits.clear();
+        const compute = this.getVisibilityCompute();
+        compute.setParameter('idTexture', idTexture);
+        compute.setParameter('visible', this.visibleBits);
+        compute.setParameter('width', idTexture.width);
+        compute.setParameter('height', idTexture.height);
+        compute.setParameter('capacity', this.capacity);
+        compute.setParameter('pad0', 0);
+        compute.setupDispatch(Math.ceil(idTexture.width / 8), Math.ceil(idTexture.height / 8));
+        device.computeDispatch([compute], 'ProjectedSplatVisibility');
+
+        // the size-culled tail, which the splat pass never drew
+        if (this.frameTail && this.compactEntries && this.cacheA) {
+            const tail = this.getVisibilityTailCompute();
+            tail.setParameter('compactEntries', this.compactEntries);
+            tail.setParameter('splatCounter', this.splatCounter);
+            tail.setParameter('cacheA', this.cacheA);
+            tail.setParameter('idTexture', idTexture);
+            tail.setParameter('visible', this.visibleBits);
+            tail.setParameter('width', idTexture.width);
+            tail.setParameter('height', idTexture.height);
+            tail.setParameter('capacity', this.capacity);
+            tail.setParameter('cacheWidth', this.cacheWidth);
+            Compute.calcDispatchSize(Math.ceil(this.capacity / WORKGROUP_SIZE), this.dispatchSize);
+            tail.setupDispatch(this.dispatchSize.x, this.dispatchSize.y);
+            device.computeDispatch([tail], 'ProjectedSplatVisibilityTail');
+        }
+        return true;
+    }
+
+    private getVisibilityCompute() {
+        if (!this.visibilityCompute) {
+            const uniformBufferFormat = new UniformBufferFormat(this.device, [
+                new UniformFormat('width', UNIFORMTYPE_UINT),
+                new UniformFormat('height', UNIFORMTYPE_UINT),
+                new UniformFormat('capacity', UNIFORMTYPE_UINT),
+                new UniformFormat('pad0', UNIFORMTYPE_UINT)
+            ]);
+            const bindGroupFormat = new BindGroupFormat(this.device, [
+                new BindTextureFormat('idTexture', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_FLOAT, false),
+                new BindStorageBufferFormat('visible', SHADERSTAGE_COMPUTE),
+                new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+            ]);
+            this.visibilityShader = new Shader(this.device, {
+                name: 'ProjectedSplatVisibility',
+                shaderLanguage: SHADERLANGUAGE_WGSL,
+                cshader: projectedSplatVisibility,
+                computeBindGroupFormat: bindGroupFormat,
+                computeUniformBufferFormats: { uniforms: uniformBufferFormat }
+            });
+            this.visibilityBindGroupFormat = bindGroupFormat;
+            this.visibilityCompute = new Compute(this.device, this.visibilityShader, 'ProjectedSplatVisibility');
+        }
+        return this.visibilityCompute;
+    }
+
+    private getVisibilityTailCompute() {
+        if (!this.visibilityTailCompute) {
+            const uniformBufferFormat = new UniformBufferFormat(this.device, [
+                new UniformFormat('width', UNIFORMTYPE_UINT),
+                new UniformFormat('height', UNIFORMTYPE_UINT),
+                new UniformFormat('capacity', UNIFORMTYPE_UINT),
+                new UniformFormat('cacheWidth', UNIFORMTYPE_UINT)
+            ]);
+            const bindGroupFormat = new BindGroupFormat(this.device, [
+                new BindStorageBufferFormat('compactEntries', SHADERSTAGE_COMPUTE, true),
+                new BindStorageBufferFormat('splatCounter', SHADERSTAGE_COMPUTE, true),
+                new BindTextureFormat('cacheA', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_UINT, false),
+                new BindTextureFormat('idTexture', SHADERSTAGE_COMPUTE, undefined, SAMPLETYPE_FLOAT, false),
+                new BindStorageBufferFormat('visible', SHADERSTAGE_COMPUTE),
+                new BindUniformBufferFormat('uniforms', SHADERSTAGE_COMPUTE)
+            ]);
+            this.visibilityTailShader = new Shader(this.device, {
+                name: 'ProjectedSplatVisibilityTail',
+                shaderLanguage: SHADERLANGUAGE_WGSL,
+                cshader: projectedSplatVisibilityTail,
+                computeBindGroupFormat: bindGroupFormat,
+                computeUniformBufferFormats: { uniforms: uniformBufferFormat }
+            });
+            this.visibilityTailBindGroupFormat = bindGroupFormat;
+            this.visibilityTailCompute = new Compute(
+                this.device,
+                this.visibilityTailShader,
+                'ProjectedSplatVisibilityTail'
+            );
+        }
+        return this.visibilityTailCompute;
     }
 
     get stats(): ProjectedRendererStats {
@@ -1133,10 +1563,16 @@ class ProjectedSplatRenderer {
         // 4 bytes of sort key plus 4 of compacted entry index, per slot
         const keyBytes = this.capacity * 8;
         const estimatedRadixBytes = this.capacity * 12;
-        const resources = new Set(this.placements.map(placement => placement.splat.resource));
-        const splats = new Set(this.placements.map(placement => placement.splat));
+        const resources = new Set(this.placements.map((placement) => placement.splat.resource));
+        const splats = new Set(this.placements.map((placement) => placement.splat));
         const sourceBytes = Array.from(resources).reduce((sum, resource) => {
-            return sum + Array.from(resource.streams.textures.values()).reduce((textureSum, texture) => textureSum + texture.gpuSize, 0);
+            return (
+                sum +
+                Array.from(resource.streams.textures.values()).reduce(
+                    (textureSum, texture) => textureSum + texture.gpuSize,
+                    0
+                )
+            );
         }, 0);
         // the instance list (source row + flags + palette indices) is the whole
         // of the per-gaussian editable data now
@@ -1153,7 +1589,7 @@ class ProjectedSplatRenderer {
             totalTransientBytes,
             totalSplatGpuBytes: sourceBytes + editingBytes + totalTransientBytes,
             submissionCpuMs: this.submissionCpuMs,
-            gpuFrameMs: (this.device.gpuProfiler as any)._frameTime ?? 0,
+            gpuFrameMs: this.device.gpuProfiler['_frameTime'] ?? 0,
             motionContribution: this.motionContribution,
             occlusionActive: this.occlusionCull && this.prevValid
         };
@@ -1177,6 +1613,13 @@ class ProjectedSplatRenderer {
         this.depthReduceCompute?.destroy();
         this.depthReduceShader?.destroy();
         this.depthReduceBindGroupFormat?.destroy();
+        this.visibleBits.destroy();
+        this.visibilityCompute?.destroy();
+        this.visibilityShader?.destroy();
+        this.visibilityBindGroupFormat?.destroy();
+        this.visibilityTailCompute?.destroy();
+        this.visibilityTailShader?.destroy();
+        this.visibilityTailBindGroupFormat?.destroy();
         this.footprintCompute?.destroy();
         this.footprintShader?.destroy();
         this.footprintBindGroupFormat?.destroy();

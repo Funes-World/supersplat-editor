@@ -32,6 +32,7 @@ const loadModel = async (scene: Scene, target: ImportTarget): Promise<Splat> => 
         controller.signal.throwIfAborted();
         const lod = isLodArchiveFilename(target.filename) || isLodFilename(target.filename);
         let lodMetadata = {};
+        let reorder = false;
         if (lod) {
             const loaded = await openLodSource(target, controller.signal);
             source = loaded.source;
@@ -44,9 +45,10 @@ const loadModel = async (scene: Scene, target: ImportTarget): Promise<Splat> => 
             const loaded = await loadSplatSource(filename, fs, false, async () => 0);
             if (!loaded) throw new Error('The model was not loaded.');
             source = loaded.source;
+            reorder = loaded.reorder;
         }
         controller.signal.throwIfAborted();
-        resource = await EditorSplatResource.create(scene.app.graphicsDevice, source);
+        resource = await EditorSplatResource.create(scene.app.graphicsDevice, source, reorder);
         controller.signal.throwIfAborted();
         const asset = scene.assetLoader.createGSplatAsset(resource, target.filename);
         asset.data = lodMetadata;
@@ -71,7 +73,7 @@ const exportModel = async (scene: Scene, format: 'ply' | 'splat', filename: stri
         const splats = splatsInScene(scene);
         if (!splats.length) throw new Error('The model has not finished loading.');
         const fs = new MemoryFileSystem();
-        await writeSplatFile(splats, { maxSHBands }, format, filename, {}, fs);
+        await writeSplatFile(splats, { shBands: maxSHBands }, format, filename, {}, fs);
         const bytes = fs.results.get(filename);
         if (!bytes?.byteLength) throw new Error('The editor returned an empty model.');
         return [bytes];
@@ -136,7 +138,7 @@ export { centralModelBound, exportModel, loadModel, splatsInScene };
 export const generateLodModel = (scene: Scene, settings: any, onProgress: (message: string) => void) =>
     scene.commandQueue.enqueue(() => generateBrowserLod({ settings, onProgress, createDevice: createGpuDevice, createScratch: createBrowserLodScratch,
         createSource: async () => {
-            const built = await createExportSource(splatsInScene(scene), { maxSHBands: 3 });
+            const built = await createExportSource(splatsInScene(scene), { shBands: 3 });
             if (!built) throw new Error('The edited model is empty.');
             built.pool.destroy();
             return built.source;

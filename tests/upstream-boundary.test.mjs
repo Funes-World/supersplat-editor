@@ -10,8 +10,8 @@ test('the checked-in release has only the declared upstream source seams', () =>
     const root = fileURLToPath(new URL('../', import.meta.url));
     const manifest = JSON.parse(readFileSync(path.join(root, 'funes-upstream.json'), 'utf8'));
     assert.deepEqual(Object.keys(manifest.seams).sort(), ['src/file-handler.ts', 'src/main.ts', 'src/splat-serialize.ts']);
-    assert.equal(manifest.dependencies.playcanvas, '2.22.1');
-    assert.equal(manifest.dependencies['@playcanvas/splat-transform'], '3.4.2');
+    assert.equal(manifest.dependencies.playcanvas, '2.24.3');
+    assert.equal(manifest.dependencies['@playcanvas/splat-transform'], '3.12.0');
     assert.ok(checkUpstream(root, manifest) > 200);
 });
 

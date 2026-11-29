@@ -9,7 +9,7 @@ const failures = [];
 // Pinned splat-transform contains Node-only WebP/worker branches. They are
 // guarded by process.versions.node; browser workers are disabled by upstream
 // main.ts. These dynamic imports are not eagerly resolved by the browser.
-const guardedNodeImports = new Set(['module', 'node:worker_threads', 'node:os']);
+const guardedNodeImports = new Set(['node:module', 'node:worker_threads', 'node:os']);
 const check = value => {
     if (!value.startsWith('./') && !value.startsWith('../') && !value.startsWith('/')) failures.push(value);
 };

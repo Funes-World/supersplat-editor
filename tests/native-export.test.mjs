@@ -8,7 +8,22 @@ class Control extends pc.EventHandler {
     append(child) { this.children.push(child); }
 }
 class VectorControl extends Control { inputs = [new Control(), new Control(), new Control()]; }
-const load = createLoader({ '@playcanvas/pcui': { Container: Control, Label: Control, NumericInput: Control, VectorInput: VectorControl } });
+class PanelSectionStub extends Control {
+    header = new Control();
+    content = new Control();
+    addRow(_key, input) {
+        const row = new Control();
+        row.append(new Control());
+        row.append(input);
+        this.append(row);
+        return row;
+    }
+}
+const load = createLoader({
+    '@playcanvas/pcui': { Container: Control, Label: Control, NumericInput: Control, VectorInput: VectorControl },
+    './panel-section': { PanelSection: PanelSectionStub },
+    './clipboard-menu': { numberField: () => ({}), vectorField: () => ({}) }
+}, { window: {}, navigator: { maxTouchPoints: 0 } });
 const { writeSplatFile } = load('splat-serialize.ts');
 const { Events } = load('events.ts');
 const { registerPivotEvents } = load('pivot.ts');
@@ -38,7 +53,7 @@ const fixture = (bands = 3) => {
 };
 const serialize = async (splat, format = 'ply') => {
     const fs = new st.MemoryFileSystem();
-    await writeSplatFile([splat], { maxSHBands: 3 }, format, `model.${format}`, {}, fs);
+    await writeSplatFile([splat], { shBands: 3 }, format, `model.${format}`, {}, fs);
     return Buffer.from(fs.results.get(`model.${format}`));
 };
 const parse = bytes => {
@@ -56,7 +71,7 @@ test('real v3 scale control → pivot → entity → native PLY export bakes coo
     registerPivotEvents(events);
     events.function('selection', () => splat);
     events.on('edit.add', op => op.do());
-    const panel = new TransformPanel(events);
+    const panel = new TransformPanel(events, { register() {} });
     new EntityTransformHandler(events).activate();
     const input = panel.children[2].children[1];
     input.value = 0.25;
