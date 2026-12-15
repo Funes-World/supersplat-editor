@@ -29,7 +29,7 @@ const colorLayout = (bands: number): LayerLayout => ({
     }
 });
 
-type Segment = { count: number; open: () => Promise<ChunkSource> };
+type Segment = { count: number; opacityAboveOne?: boolean; open: () => Promise<ChunkSource> };
 
 // The native concatSource owns addressing and gather reads. This adapter only
 // normalizes mixed SH layouts and bounds its cache to two decoded SOG chunks.
@@ -74,7 +74,8 @@ const concatenateLod = async (segments: Segment[], bands: SHBands, signal: Abort
         const base = first.meta;
         pool = createChunkDataPool({ chunkSize: base.chunkSize });
         const proxies = segments.map((segment, index): ChunkSource => ({
-            meta: { ...base, shBands: bands, numGaussians: segment.count, numLods: 1,
+            meta: { ...base, ...(segment.opacityAboveOne ? { opacityAboveOne: true } : {}),
+                shBands: bands, numGaussians: segment.count, numLods: 1,
                 lodCounts: [segment.count], numChunks: [Math.ceil(segment.count / base.chunkSize)],
                 layouts: { ...base.layouts, color: colorLayout(bands) } },
             read: async (request: ReadRequest) => {

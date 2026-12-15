@@ -23,6 +23,7 @@ const createFunesIntegration = (events: Events, url: URL) => {
     let framingSession: ReturnType<typeof attachFraming> | undefined;
     const bridge = registerBridge(events, url, {
         hasModel: () => !!scene && splatsInScene(scene).length > 0,
+        pointCount: () => scene ? splatsInScene(scene).reduce((sum, model) => sum + model.numSplats, 0) : 0,
         export: (format, filename, bands) => exportModel(scene, format, filename, bands),
         generateLod: (settings, onProgress) => generateLodModel(scene, settings, onProgress),
         framing: () => url.searchParams.get('gaussianFraming') === '1' ? captureFraming(scene, Number(url.searchParams.get('safeFrameAspect'))) : null,
@@ -34,7 +35,10 @@ const createFunesIntegration = (events: Events, url: URL) => {
     const importTarget = async (target: ImportTarget) => {
         events.fire('startSpinner');
         try {
-            const model = await loadModel(scene, target);
+            const model = await loadModel(scene, { ...target, onProgress: progress => {
+                target.onProgress?.(progress);
+                bridge.setStatus({ state: 'loading', preview, progress });
+            } });
             try { await scene.add(model); return model; } catch (error) { model.destroy(); throw error; }
         } finally {
             events.fire('stopSpinner');
@@ -64,6 +68,7 @@ const createFunesIntegration = (events: Events, url: URL) => {
                     // Open on the central 99 % of the splats, so far outliers do not make the
                     // model a speck. Reset view returns here; the raw bound still sets clipping.
                     const raw = scene.bound; // synchronises the camera's scene radius first
+                    bridge.setStatus({ state: 'loading', preview, progress: 'Preparing the opening camera…' });
                     const bounds = await centralModelBound(scene) ?? raw;
                     const padding = !readOnly && url.searchParams.get('gaussianFraming') === '1' ? OPENING_FIT_PADDING : 1;
                     scene.camera.focus({ focalPoint: bounds.center, radius: bounds.halfExtents.length() * padding, speed: 0 });

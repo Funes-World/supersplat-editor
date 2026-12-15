@@ -1,6 +1,8 @@
 // Pure validation and merge helpers: the editor expands only the finest LOD into
 // one editable model. The coarser copies must never become duplicate gaussians.
-const LOD_MAX_SPLATS = 10_000_000;
+// Match the shared Gaussian pipeline generation limit. The native v3 resource
+// uploads full-detail rows through a bounded ChunkSource, without a reduced proxy.
+const LOD_MAX_SPLATS = 50_000_000;
 type LodChunk = { filename: string; url: string; count?: number };
 type LodPlan = { chunks: LodChunk[]; count: number; level: number; lodLevels: number; environment?: string };
 
@@ -130,7 +132,8 @@ const validateLodChunk = (metadata: any, chunk: LodChunk) => {
     const maxPalette = metadata.version === 3 ? 262_144 : 65_536;
     requireLod(!metadata.shN || (integer(metadata.shN.count) && metadata.shN.count > 0 && metadata.shN.count <= maxPalette),
         `Invalid SOG SH palette size: ${chunk.filename}`);
-    return { count: metadata.count as number, bands: bands as number, urls };
+    return { count: metadata.count as number, bands: bands as number, urls,
+        opacityAboveOne: metadata.version === 3 && (metadata.opacity?.max ?? 1) > 1 };
 };
 
 export { LOD_MAX_SPLATS, createLodPlan, isLodFilename, resolveLodUrl, validateLodChunk };

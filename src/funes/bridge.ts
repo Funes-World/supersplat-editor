@@ -1,7 +1,7 @@
 import type { Events } from '../events';
 import type { LoadState } from './types';
 
-const runtime = { runtimeKind: 'editor', runtimeVersion: '3.3.0', integrationVersion: 1, protocolVersion: 1, graphicsBackend: 'webgpu' };
+const runtime = { runtimeKind: 'editor', runtimeVersion: '3.9.2', integrationVersion: 1, protocolVersion: 1, graphicsBackend: 'webgpu' };
 
 const trustedParentOrigin = (url: URL, referrer: string): string | null => {
     const configured = url.searchParams.get('embedOrigin');
@@ -19,6 +19,7 @@ type BridgeAdapter = {
     cameraMoved?: () => boolean;
     generateLod?: (settings: any, onProgress: (message: string) => void) => Promise<{ parts: Uint8Array[]; counts: number[]; manifestPath: string }>;
     hasModel: () => boolean;
+    pointCount?: () => number;
     export: (format: 'ply' | 'splat', filename: string, bands: number) => Promise<Uint8Array[]>;
 };
 
@@ -36,7 +37,8 @@ const registerBridge = (events: Events, url: URL, adapter: BridgeAdapter) => {
     const send = (target: Window, payload: object, transfers: Transferable[] = []) => {
         if (!disposed && parentOrigin) target.postMessage(payload, parentOrigin, transfers);
     };
-    const sendStatus = () => subscriber && send(subscriber, { type: 'supersplat:load:result', ...status, ...runtime, capabilities });
+    const sendStatus = () => subscriber && send(subscriber, { type: 'supersplat:load:result', ...status,
+        ...(status.state === 'ready' && adapter.pointCount ? { pointCount: adapter.pointCount() } : {}), ...runtime, capabilities });
     const setStatus = (value: LoadState) => { status = value; sendStatus(); };
     const statusHandle = events.on('embed.load.status', setStatus);
     const listener = (event: MessageEvent) => {

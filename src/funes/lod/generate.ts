@@ -1,6 +1,7 @@
 import { createChunkDataPool, decimateSourceAdaptive, MemoryFileSystem, MemoryReadFileSystem,
     readFile, stackLods, writeLodSource, writeSource, ZipFileSystem } from '@playcanvas/splat-transform';
-import type { ChunkSource, DecimateAdaptiveSpill } from '@playcanvas/splat-transform';
+import { LOD_MAX_SPLATS } from './manifest';
+import type { ChunkSource, DecimateAdaptiveSpill, FileSystem } from '@playcanvas/splat-transform';
 
 type Settings = { percentages: number[]; chunkCount: number; chunkExtent: number; chunkMin: number; sogVersion?: 2 | 3 };
 
@@ -39,7 +40,8 @@ export async function generateBrowserLod({ createSource, createDevice, settings,
         onProgress('Reading the edited model…');
         sources.push(await createSource());
         const count = sources[0].meta.numGaussians;
-        if (!count || count > 10000000) throw new Error('LOD generation supports 1–10,000,000 points.');
+        if (!Number.isSafeInteger(count) || count < 1 || count > LOD_MAX_SPLATS)
+            throw new Error(`LOD generation supports 1–${LOD_MAX_SPLATS.toLocaleString()} points.`);
         const counts = config.percentages.map(p => Math.max(1, Math.round(count * p / 100)));
         for (let level = 1; level < counts.length; level++) {
             onProgress(`Generating LOD${level} of ${counts.length - 1} on this computer…`);
@@ -51,11 +53,16 @@ export async function generateBrowserLod({ createSource, createDevice, settings,
                     targetCount: counts[level], createDevice, spill: scratch, memoryBudgetBytes: 1024 * 1024 * 1024
                 });
                 // Decimation is stream-once; materialize lossless float PLY locally for the spatial writer's gathers.
-                const fs = new MemoryFileSystem();
-                await writeSource({ filename: 'level.ply', outputFormat: 'ply', source, pool, options: {} }, fs);
-                const readFs = new MemoryReadFileSystem();
-                readFs.set('level.ply', fs.results.get('level.ply')!);
-                const [materialized] = await readFile({ filename: 'level.ply', inputFormat: 'ply', fileSystem: readFs });
+                const filename = `level-${level}.ply`;
+                const fs = scratch?.writeFs ?? new MemoryFileSystem();
+                await writeSource({ filename, outputFormat: 'ply', source, pool, options: {} }, fs);
+                let readFs = scratch?.readFs;
+                if (!readFs) {
+                    const memory = new MemoryReadFileSystem();
+                    memory.set(filename, (fs as MemoryFileSystem).results.get(filename)!);
+                    readFs = memory;
+                }
+                const [materialized] = await readFile({ filename, inputFormat: 'ply', fileSystem: readFs });
                 const chunkSize = sources[0].meta.chunkSize;
                 sources.push({
                     meta: { ...materialized.meta, chunkSize,
@@ -75,8 +82,19 @@ export async function generateBrowserLod({ createSource, createDevice, settings,
             }
         }
         onProgress('Encoding the final LOD files on this computer…');
-        const fs = new MemoryFileSystem();
-        const zip = new ZipFileSystem(await fs.createWriter('lod.zip'));
+        const fs: FileSystem = scratch?.writeFs ?? new MemoryFileSystem();
+        const writer = await fs.createWriter('lod.zip');
+        // Fail while writing, before a ZIP can exceed the CMS transport limit.
+        const maxBytes = 2 * 1024 ** 3;
+        const zip = new ZipFileSystem({
+            get bytesWritten() { return writer.bytesWritten; },
+            write: data => {
+                if (writer.bytesWritten + data.byteLength > maxBytes) throw new Error('The generated LOD package exceeds 2 GiB.');
+                return writer.write(data);
+            },
+            close: () => writer.close(),
+            abort: () => writer.abort()
+        });
         // The upstream spatial writer resolves chunk filenames to absolute paths.
         // Give it a virtual root and serialize only paths inside that root.
         const root = '/funes-lod/';
@@ -94,9 +112,23 @@ export async function generateBrowserLod({ createSource, createDevice, settings,
             iterations: 10, createDevice, chunkCount: config.chunkCount, chunkExtent: config.chunkExtent,
             chunkMin: config.chunkMin, ...(config.sogVersion !== undefined ? { sogVersion: config.sogVersion } : {}) }, packageFs);
         await zip.close();
-        const bytes = fs.results.get('lod.zip');
-        if (!bytes?.byteLength || bytes.byteLength > 2 * 1024 * 1024 * 1024) throw new Error('The generated LOD package is empty or exceeds 2 GiB.');
-        return { parts: [bytes], counts, manifestPath: 'lod-meta.json' };
+        const parts: Uint8Array[] = [];
+        if (scratch) {
+            const file = await scratch.readFs.createSource('lod.zip');
+            try {
+                if (!file.size || file.size > maxBytes) throw new Error('The generated LOD package is empty or exceeds 2 GiB.');
+                // The bridge transfers these buffers without copying a second full ZIP.
+                for (let offset = 0; offset < file.size; offset += 32 * 1024 ** 2) {
+                    const stream = file.read(offset, Math.min(file.size, offset + 32 * 1024 ** 2));
+                    try { parts.push(await stream.readAll()); } finally { stream.close(); }
+                }
+            } finally { file.close(); }
+        } else {
+            const bytes = (fs as MemoryFileSystem).results.get('lod.zip');
+            if (!bytes?.byteLength || bytes.byteLength > maxBytes) throw new Error('The generated LOD package is empty or exceeds 2 GiB.');
+            parts.push(bytes);
+        }
+        return { parts, counts, manifestPath: 'lod-meta.json' };
     } finally {
         try { await Promise.all(sources.map(source => source.close())); }
         finally { await scratch?.dispose(); }

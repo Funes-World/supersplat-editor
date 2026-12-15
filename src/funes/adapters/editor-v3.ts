@@ -49,7 +49,8 @@ const loadModel = async (scene: Scene, target: ImportTarget): Promise<Splat> => 
             reorder = loaded.reorder;
         }
         controller.signal.throwIfAborted();
-        resource = await EditorSplatResource.create(scene.app.graphicsDevice, source, reorder);
+        resource = await EditorSplatResource.create(scene.app.graphicsDevice, source, reorder, phase =>
+            target.onProgress?.(phase === 'sort' ? 'Ordering the full-detail model…' : 'Uploading the full-detail model to the graphics device…'));
         controller.signal.throwIfAborted();
         const asset = scene.assetLoader.createGSplatAsset(resource, target.filename);
         asset.data = lodMetadata;
@@ -139,7 +140,7 @@ export { centralModelBound, exportModel, loadModel, splatsInScene };
 export const generateLodModel = (scene: Scene, settings: any, onProgress: (message: string) => void) =>
     scene.commandQueue.enqueue(() => generateBrowserLod({ settings, onProgress, createDevice: createGpuDevice, createScratch: createBrowserLodScratch,
         createSource: async () => {
-            const built = await createExportSource(splatsInScene(scene), { shBands: 3 });
+            const built = await createExportSource(splatsInScene(scene), {});
             if (!built) throw new Error('The edited model is empty.');
             built.pool.destroy();
             return built.source;

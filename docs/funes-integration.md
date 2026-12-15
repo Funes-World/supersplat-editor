@@ -1,18 +1,18 @@
 ---
-title: FUNES CMS integration for SuperSplat 3.3
+title: FUNES CMS integration for SuperSplat 3.9.2
 status: current
 owner: FUNES
-last_updated: 2026-11-15
+last_updated: 2026-12-16
 related_docs:
   - ../../docs/plugins/model3d-field/streamed-sog-upload.md
   - ../../docs/plugins/model3d-field/streamed-sog-editing.md
 ---
 
-# FUNES CMS integration for SuperSplat 3.3
+# FUNES CMS integration for SuperSplat 3.9.2
 
 ## Overview
 
-This editor embeds the official SuperSplat **3.3.0** source at commit `f345ae5d667f4134e21be7dec01b09b78893203a`. FUNES behavior lives under `src/funes/`; upstream rendering, selection, resource storage and serialization remain upstream code. The previous integration used SuperSplat 2.16.1 and PlayCanvas 2.14.3. Version 3.3 uses PlayCanvas 2.22.1 and splat-transform 3.4.2.
+This editor embeds official SuperSplat **3.9.2** at commit `7912e1d78b7a98cff26f7c8c2820a784b537819e`. FUNES behavior lives under `src/funes/`. Upstream rendering, selection, resource storage and serialization remain upstream code. The pinned runtime uses PlayCanvas 2.24.3 and splat-transform 3.12.0, which support SOG v2 and v3.
 
 The CMS upload and persistence contract is documented in [Streamed SOG upload](../../docs/plugins/model3d-field/streamed-sog-upload.md). This document covers only the embedded editing runtime and its upgrade boundary. The CMS owns authorization, durable generation jobs, draft updates and storage; the iframe never writes to CMS or S3.
 
@@ -20,11 +20,11 @@ The CMS upload and persistence contract is documented in [Streamed SOG upload](.
 
 The integration retains normal Gaussian imports, LOD ZIP and loose manifest editing, per-level LOD preview, full SH3 PLY export, legacy binary SPLAT export, scale and selection transforms, initial-view reset, a world-origin marker and the initial safe-frame overlay. Editor mode keeps the compact CMS toolbar and scale-only transform sidebar. Read-only preview runs in a separate iframe and retains its own camera and resources.
 
-SuperSplat 3.3 is **WebGPU only**. There is no WebGL fallback in this editor. The website's public streaming viewer is a separate runtime with separate capabilities.
+SuperSplat 3.9.2 is **WebGPU only**. There is no WebGL fallback in this editor. The website's public streaming viewer is a separate runtime with separate capabilities.
 
 ## User-visible behavior
 
-| Existing behavior | 3.3 implementation |
+| Existing behavior | Current implementation |
 | --- | --- |
 | `.ply`, `.sog`, `.splat` editing | Native `loadSplatSource` and `EditorSplatResource`; status becomes ready only after the model is added |
 | LOD editing | Manifest references select LOD0 across all leaves; environment is included once; all chunks become one editable native source |
@@ -75,7 +75,7 @@ The optional handshake is:
 // Editor response
 {
   type: 'funes:hello:result', protocolVersion: 1, requestId: 'request-id',
-  runtimeKind: 'editor', runtimeVersion: '3.3.0', integrationVersion: 1,
+  runtimeKind: 'editor', runtimeVersion: '3.9.2', integrationVersion: 1,
   graphicsBackend: 'webgpu',
   capabilities: {
     gaussianEdit: true, streamedSogEdit: true, fullShPlyExport: true,
@@ -93,7 +93,7 @@ The snapshot is in native Editor world coordinates. Native export removes the PL
 
 ### Resource ownership
 
-The source owns its archive and temporary decoded chunks until the native resource closes. ZIP loading remains bounded at 2 GiB, JSON at 16 MiB, the editor at 10 million points including environment, and referenced files at 4096. Path traversal, absolute references, malformed tree ranges, missing LOD0, inconsistent counts, special ZIP entries and unexpected resource requests are rejected. Only the selected level's metadata/textures are decoded. Repeated exports may reread chunks without double-counting the archive's expanded byte budget.
+The source owns its archive and temporary decoded chunks until the native resource closes. ZIP loading remains bounded at 2 GiB, JSON at 16 MiB, the editor at 50 million points including environment, matching the shared Gaussian pipeline generation limit, and referenced files at 4096. Path traversal, absolute references, malformed tree ranges, missing LOD0, inconsistent counts, special ZIP entries and unexpected resource requests are rejected. Only the selected level's metadata/textures are decoded. Repeated exports may reread chunks without double-counting the archive's expanded byte budget.
 
 Preview requests serialize cleanup, cancel stale work, ignore stale completions, and retain the cached original ZIP between level changes. First-load, GPU-upload and resource-creation failures clean their owned sources. Page unload disposes message listeners and preview resources.
 
@@ -147,9 +147,9 @@ Future upgrades begin with an isolated checkout of the desired upstream release.
 
 ## Browser LOD generation
 
-`src/funes/lod/generate.ts` generates the final spatial LOD package on the user's WebGPU device. `src/funes/adapters/editor-v3.ts` holds the editor command queue while reading the edited native chunk source with all available SH bands. The additional reviewed seam in `src/splat-serialize.ts` only exports `createExportSource` and `createGpuDevice`; serialization algorithms remain upstream. Decimation starts independently from full detail at each level. Reduced intermediate float PLY stays in browser memory for random-access spatial packing, avoiding an extra lossy intermediate SOG encode.
+`src/funes/lod/generate.ts` generates the final spatial LOD package on the user's WebGPU device. `src/funes/adapters/editor-v3.ts` holds the editor command queue while reading the edited native chunk source with all available SH bands. The additional reviewed seam in `src/splat-serialize.ts` only exports `createExportSource` and `createGpuDevice`; serialization algorithms remain upstream. Decimation starts independently from full detail at each level. Reduced intermediate float PLY is written to private browser storage (OPFS) for random-access spatial packing. The final ZIP is also written there, with an incremental 2 GiB bound, then read in 32 MiB transferable buffers. This retains one quantization step for the final SOG output and avoids retaining all uncompressed levels and a second ZIP in memory. Temporary files are removed on success and failure. The pure pipeline can still use an in-memory file system when a host supplies no scratch storage.
 
-The bridge advertises `browserLodGeneration`, emits request-scoped progress, and transfers the final archive plus level counts. The CMS retains these bytes for preview and upload; the iframe never writes CMS/S3. The full model must fit available memory, and generation requires WebGPU. The upstream boundary test includes the serializer export seam. The CMS workflow is documented in [Gaussian editing](../../docs/plugins/model3d-field/streamed-sog-editing.md).
+The bridge advertises `browserLodGeneration`, emits request-scoped progress, and transfers the final archive plus level counts. The CMS retains these bytes for preview and upload; the iframe never writes CMS/S3. Full-detail import and generation support up to 50 million rows and require WebGPU with sufficient device memory. The current model's actual SH bands are retained rather than padded to SH3. Import reads compressed chunks through a two-chunk decode cache and retains every LOD0 row. LOD1 and later are separate previews and never substitute for the editable source. The v3 antialiased model tag and opacity above one remain in the native source metadata and final v3 output. Uncompressed PLY/SPLAT export and host upload limits still apply separately. The upstream boundary test includes the serializer export seam. The CMS workflow is documented in [Gaussian editing](../../docs/plugins/model3d-field/streamed-sog-editing.md).
 
 ### Browser generation scratch storage
 
@@ -214,3 +214,10 @@ Single-file PLY/SOG saves retain the authorized source entry's display-name stem
 CMS Gaussian Editor refreshes the transform pivot even when Set Origin requires no geometry rebase. A picked gizmo position must not survive an explicit return to the model origin. Normal rebasing and undo remain unchanged. Axis-cube clicks retain perspective projection and camera distance; only the native axis orientation changes. The embedded scene panel is hidden completely, including its otherwise empty Transform header. These embedding rules do not affect Mesh or standalone SuperSplat. Implementation: `src/funes/ui/editor-ui.ts` and `src/funes/ui/styles.scss` in SuperSplat Editor.
 
 The CMS transform adapter centers only a strict partial selection. Selecting all non-deleted points keeps the model-origin pivot, including after Set Origin; it no longer silently substitutes the selection bounding-box center. `tests/native-export.test.mjs` covers both whole-model and partial-selection pivots.
+
+
+## Large-model verification
+
+The import planner tests accept a complete 28,795,994-row source and the 50,000,000-row boundary, reject 50,000,001, and keep lower-level previews explicit. Browser pipeline tests exercise the real converter with an OPFS-compatible storage adapter, checking all LOD0 rows, SH1, antialiasing, and linear opacity greater than one in each generated SOG v3 layer. Load status adds an optional progress string while importing, and ready status reports the current live point count after edits. Host applications should display progress without treating a responsive large import as a failed handshake.
+
+Runtime rendering, editing and saving of the complete Water God Temple source require the CMS browser check recorded by the consumer. Unit tests and successful builds alone do not establish that a particular GPU can hold or edit a model.

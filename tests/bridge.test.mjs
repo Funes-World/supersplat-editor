@@ -31,7 +31,7 @@ test('hello pins protocol, runtime and real WebGPU-only capabilities to the trus
     assert.equal(s.messages.length, 0);
     s.message({ type: 'funes:hello', protocolVersion: 1, requestId: 'ok' });
     const [reply, origin] = s.messages[0];
-    assert.equal(reply.runtimeVersion, '3.3.0');
+    assert.equal(reply.runtimeVersion, '3.9.2');
     assert.equal(reply.protocolVersion, 1);
     assert.equal(reply.capabilities.fullShPlyExport, true);
     assert.equal(reply.graphicsBackend, 'webgpu');

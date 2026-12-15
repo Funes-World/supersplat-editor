@@ -6,11 +6,13 @@ export type ImportTarget = {
     lodManifestPath?: string;
     lodPreviewLevel?: number;
     signal?: AbortSignal;
+    onProgress?: (message: string) => void;
     animationFrame?: boolean;
 };
 
 export type LoadState = {
     state: 'loading' | 'ready' | 'error';
+    progress?: string;
     error?: string;
     preview?: boolean;
     requestId?: string;

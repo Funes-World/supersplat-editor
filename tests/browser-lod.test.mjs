@@ -52,3 +52,50 @@ test('real local pipeline creates three SH3 levels from independent edited sourc
         assert.equal(chunk.shN.bands, 3);
     }
 });
+
+test('disk-backed generation retains complete LOD0, SH1, antialiasing and above-one opacity in SOG v3', async () => {
+    const memory = new st.MemoryFileSystem();
+    const created = [];
+    let disposed = false;
+    const createScratch = async () => ({
+        scratchDir: 'scratch',
+        writeFs: {
+            mkdir: async () => {},
+            createWriter: filename => { created.push(filename); return memory.createWriter(filename); }
+        },
+        readFs: { createSource: async filename => {
+            const files = new st.MemoryReadFileSystem();
+            files.set(filename, memory.results.get(filename));
+            return files.createSource(filename);
+        } },
+        remove: async filename => { memory.results.delete(filename); },
+        dispose: async () => { disposed = true; memory.results.clear(); }
+    });
+    const createSource = async () => {
+        const n = 32;
+        const values = { x: Array.from({ length: n }, (_, i) => i * .1), y: Array(n).fill(0), z: Array(n).fill(0) };
+        for (const [name, value] of Object.entries({ rot_0: 1, rot_1: 0, rot_2: 0, rot_3: 0,
+            scale_0: -3, scale_1: -3, scale_2: -3, opacity_linear: 1.25, f_dc_0: .2, f_dc_1: .1, f_dc_2: .3 })) values[name] = Array(n).fill(value);
+        for (let j = 0; j < 9; j++) values[`f_rest_${j}`] = Array.from({ length: n }, (_, i) => .01 * Math.sin(i + j));
+        const table = new st.DataTable(Object.entries(values).map(([name, values]) => new st.Column(name, Float32Array.from(values))), st.Transform.PLY);
+        const source = st.dataTableToChunkSource(table, 16);
+        source.meta.model = 'antialiased';
+        source.meta.opacityAboveOne = true;
+        return source;
+    };
+    const result = await generateBrowserLod({ createSource, createScratch,
+        settings: { ...settings, percentages: [100, 50], sogVersion: 3 } });
+    assert.equal(disposed, true);
+    assert.deepEqual(created, ['level-1.ply', 'lod.zip']);
+    assert.deepEqual(Array.from(result.counts), [32, 16]);
+    const zip = await JSZip.loadAsync(new Blob(result.parts).arrayBuffer());
+    const manifest = JSON.parse(await zip.file('lod-meta.json').async('string'));
+    assert.deepEqual(manifest.counts, [32, 16]);
+    for (const filename of manifest.filenames) {
+        const meta = JSON.parse(await zip.file(filename).async('string'));
+        assert.equal(meta.version, 3);
+        assert.equal(meta.shN.bands, 1);
+        assert.equal(meta.model, 'antialiased');
+        assert.ok(meta.opacity.max > 1);
+    }
+});

@@ -55,6 +55,7 @@ const openLodSource = async (target: ImportTarget, signal: AbortSignal) => {
             }
         };
         for (const chunk of plan.chunks) {
+            target.onProgress?.(`Reading full-detail chunk metadata ${segments.length + 1} of ${plan.chunks.length}…`);
             signal.throwIfAborted();
             const data = await json(chunk.url);
             const info = validateLodChunk(data, chunk);
@@ -64,16 +65,23 @@ const openLodSource = async (target: ImportTarget, signal: AbortSignal) => {
             metadata.set(chunk.url, new Blob([JSON.stringify(data)]));
             allowed.add(chunk.url);
             info.urls.forEach(url => allowed.add(url));
-            segments.push({ count: info.count, open: async () => {
+            segments.push({ count: info.count, opacityAboveOne: info.opacityAboveOne, open: async () => {
                 const loaded = await loadSplatSource(chunk.filename, fileSystem, true);
                 return loaded.source;
             } });
         }
         source = await concatenateLod(segments, bands as SHBands, signal);
         let closed = false;
+        let rowsRead = 0;
         const owned: ChunkSource = {
             meta: source.meta,
-            read: request => source.read(request),
+            read: async request => {
+                await source.read(request);
+                if ('chunkIndex' in request) {
+                    rowsRead += Math.min(source.meta.chunkSize, source.meta.numGaussians - request.chunkIndex * source.meta.chunkSize);
+                    if (rowsRead <= total) target.onProgress?.(`Loading full-detail model ${Math.min(100, Math.floor(rowsRead / total * 100))}% (${total.toLocaleString()} gaussians)…`);
+                }
+            },
             close: async () => {
                 if (closed) return;
                 closed = true;

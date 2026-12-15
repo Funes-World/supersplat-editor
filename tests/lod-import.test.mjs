@@ -135,3 +135,18 @@ test('supports SOG v3 chunks, expanded SH palette ceiling, optional blind textur
     }
 });
 
+
+// Full-resolution import must retain every row, independent of preview defaults.
+test('imports complete 28M and 50M LOD0 models and rejects above the shared 50M ceiling', () => {
+    const large = count => ({ version: 1, count: count + 1, counts: [count, 1], lodLevels: 2,
+        filenames: ['full/meta.json', 'coarse/meta.json'],
+        tree: { lods: { 0: { file: 0, offset: 0, count }, 1: { file: 1, offset: 0, count: 1 } } } });
+    for (const count of [28_795_994, 50_000_000]) {
+        const plan = createLodPlan(large(count), entry);
+        assert.equal(plan.count, count);
+        assert.equal(plan.level, 0);
+        assert.equal(plan.chunks[0].count, count);
+        assert.equal(createLodPlan(large(count), entry, 1).count, 1);
+    }
+    assert.throws(() => createLodPlan(large(50_000_001), entry), /50,000,000/);
+});
