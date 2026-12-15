@@ -226,3 +226,6 @@ Runtime rendering, editing and saving of the complete Water God Temple source re
 ## Embedded grid control
 
 FUNES editing opens with the native grid hidden so reference lines do not obscure the source. The compact bottom toolbar includes a Grid on/off button with its pressed state and G shortcut. Clicking it and pressing G both use the native grid toggle, and native grid changes update the button. The toolbar wraps inside the canvas on narrow screens while retaining selection, transform, undo, redo, origin and camera reset controls. Read-only mode continues to hide the toolbar and grid. Scene configuration is owned by the shared CMS Editor and is unaffected.
+
+
+Browser LOD progress combines the current output layer with the pinned converter's real scope and bar counters. Updates are throttled to four per second, with immediate stage boundaries. A counter describes its named operation rather than an estimated percentage of the whole job. The renderer exists only while that iframe's native command queue runs the export and is detached on success or failure. This uses the converter's public logger API and leaves its decimation algorithm unchanged.

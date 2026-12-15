@@ -1,5 +1,5 @@
 // All version-specific editor imports and resource ownership live in this adapter.
-import { type ChunkSource, MemoryFileSystem } from '@playcanvas/splat-transform';
+import { type ChunkSource, MemoryFileSystem, logger } from '@playcanvas/splat-transform';
 import { BoundingBox, Vec3 } from 'playcanvas';
 
 import { EditorSplatResource } from '../../editor-splat-resource';
@@ -15,6 +15,7 @@ import { isLodFilename } from '../lod/manifest';
 import { openLodSource } from '../lod/source';
 import type { ImportTarget } from '../types';
 import { centralBox } from './central-bound';
+import { createGenerationProgress } from './generation-progress';
 
 const splatsInScene = (scene: Scene) => scene.getElementsByType(ElementType.splat) as Splat[];
 
@@ -138,11 +139,27 @@ const centralModelBound = async (scene: Scene): Promise<BoundingBox | null> => {
 export { centralModelBound, exportModel, loadModel, splatsInScene };
 
 export const generateLodModel = (scene: Scene, settings: any, onProgress: (message: string) => void) =>
-    scene.commandQueue.enqueue(() => generateBrowserLod({ settings, onProgress, createDevice: createGpuDevice, createScratch: createBrowserLodScratch,
-        createSource: async () => {
-            const built = await createExportSource(splatsInScene(scene), {});
-            if (!built) throw new Error('The edited model is empty.');
-            built.pool.destroy();
-            return built.source;
+    scene.commandQueue.enqueue(async () => {
+        // The native command queue serializes this renderer with other exports.
+        // Each embedded iframe owns its converter module and logging lifecycle.
+        const progress = createGenerationProgress(onProgress);
+        let failed = true;
+        logger.setRenderer(progress.renderer);
+        try {
+            const result = await generateBrowserLod({ settings, onProgress: progress.stage,
+                createDevice: createGpuDevice, createScratch: createBrowserLodScratch,
+                createSource: async () => {
+                    const built = await createExportSource(splatsInScene(scene), {});
+                    if (!built) throw new Error('The edited model is empty.');
+                    built.pool.destroy();
+                    return built.source;
+                }
+            });
+            failed = false;
+            return result;
+        } finally {
+            progress.finish();
+            logger.unwindAll(failed);
+            logger.setRenderer({ handle() {} });
         }
-    }));
+    });
