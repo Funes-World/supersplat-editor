@@ -229,3 +229,6 @@ FUNES editing opens with the native grid hidden so reference lines do not obscur
 
 
 Browser LOD progress combines the current output layer with the pinned converter's real scope and bar counters. Updates are throttled to four per second, with immediate stage boundaries. A counter describes its named operation rather than an estimated percentage of the whole job. The renderer exists only while that iframe's native command queue runs the export and is detached on success or failure. This uses the converter's public logger API and leaves its decimation algorithm unchanged.
+
+
+The CMS framing save path preflights single-file exports from the current edited native source. It keeps the actual SH bands up to the requested maximum, checks the 10-million-point host limit, and uses the native PLY writer's exact header plus record size to reject a file above 2 GiB before reading its payload. The writer also enforces an incremental byte limit. Error guidance offers Streamed SOG LOD or removal of points, and counts are taken after queued edits so a cropped source can save normally. The standalone export path retains its existing behavior.

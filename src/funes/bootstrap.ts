@@ -24,7 +24,8 @@ const createFunesIntegration = (events: Events, url: URL) => {
     const bridge = registerBridge(events, url, {
         hasModel: () => !!scene && splatsInScene(scene).length > 0,
         pointCount: () => scene ? splatsInScene(scene).reduce((sum, model) => sum + model.numSplats, 0) : 0,
-        export: (format, filename, bands) => exportModel(scene, format, filename, bands),
+        export: (format, filename, bands) => exportModel(scene, format, filename, bands,
+            !readOnly && url.searchParams.get('gaussianFraming') === '1'),
         generateLod: (settings, onProgress) => generateLodModel(scene, settings, onProgress),
         framing: () => url.searchParams.get('gaussianFraming') === '1' ? captureFraming(scene, Number(url.searchParams.get('safeFrameAspect'))) : null,
         cameraMoved: () => framingSession ? framingSession.cameraMoved() : true

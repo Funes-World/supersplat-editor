@@ -16,6 +16,7 @@ import { openLodSource } from '../lod/source';
 import type { ImportTarget } from '../types';
 import { centralBox } from './central-bound';
 import { createGenerationProgress } from './generation-progress';
+import { exportCmsSingleFile } from './save-export';
 
 const splatsInScene = (scene: Scene) => scene.getElementsByType(ElementType.splat) as Splat[];
 
@@ -69,12 +70,19 @@ const loadModel = async (scene: Scene, target: ImportTarget): Promise<Splat> => 
     }
 };
 
-const exportModel = async (scene: Scene, format: 'ply' | 'splat', filename: string, maxSHBands = 3): Promise<Uint8Array[]> => {
+const exportModel = async (scene: Scene, format: 'ply' | 'splat', filename: string, maxSHBands = 3, cmsSave = false): Promise<Uint8Array[]> => {
     // The same queue orders GPU edits, undo/redo and export. Never race an edit
     // that has updated the UI but has not completed its GPU readback yet.
     return scene.commandQueue.enqueue(async () => {
         const splats = splatsInScene(scene);
         if (!splats.length) throw new Error('The model has not finished loading.');
+        if (cmsSave) {
+            const bands = Math.min(maxSHBands, Math.max(...splats.map(splat => splat.resource.shBands)));
+            const built = await createExportSource(splats, { shBands: bands });
+            if (!built) throw new Error('The edited model is empty.');
+            try { return await exportCmsSingleFile(built.source, built.pool, format, filename); }
+            finally { await built.source.close(); built.pool.destroy(); }
+        }
         const fs = new MemoryFileSystem();
         await writeSplatFile(splats, { shBands: maxSHBands }, format, filename, {}, fs);
         const bytes = fs.results.get(filename);
