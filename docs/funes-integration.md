@@ -221,3 +221,8 @@ The CMS transform adapter centers only a strict partial selection. Selecting all
 The import planner tests accept a complete 28,795,994-row source and the 50,000,000-row boundary, reject 50,000,001, and keep lower-level previews explicit. Browser pipeline tests exercise the real converter with an OPFS-compatible storage adapter, checking all LOD0 rows, SH1, antialiasing, and linear opacity greater than one in each generated SOG v3 layer. Load status adds an optional progress string while importing, and ready status reports the current live point count after edits. Host applications should display progress without treating a responsive large import as a failed handshake.
 
 Runtime rendering, editing and saving of the complete Water God Temple source require the CMS browser check recorded by the consumer. Unit tests and successful builds alone do not establish that a particular GPU can hold or edit a model.
+
+
+## Embedded grid control
+
+FUNES editing opens with the native grid hidden so reference lines do not obscure the source. The compact bottom toolbar includes a Grid on/off button with its pressed state and G shortcut. Clicking it and pressing G both use the native grid toggle, and native grid changes update the button. The toolbar wraps inside the canvas on narrow screens while retaining selection, transform, undo, redo, origin and camera reset controls. Read-only mode continues to hide the toolbar and grid. Scene configuration is owned by the shared CMS Editor and is unaffected.

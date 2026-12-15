@@ -167,7 +167,7 @@ test('extension origin persists through native export, is undoable, and reset re
         setFocalPoint(v) { this.focalPoint.copy(v); }, setAzimElev(a, e) { this.azim = a; this.elevation = e; },
         setDistance(value) { this.distance = value; } };
     const doc = { body: { classList: { add() {} } }, getElementById: () => ({ appendChild() {} }) };
-    const uiLoad = createLoader({ '@playcanvas/pcui': { Button: class extends Control { dom = {}; destroy() {} } },
+    const uiLoad = createLoader({ '@playcanvas/pcui': { Button: class extends Control { dom = { setAttribute() {}, classList: { toggle() {} } }; destroy() {} } },
         '../adapters/editor-v3': { splatsInScene: () => [splat] },
         './origin-marker': { OriginMarker: class { destroy() {} } },
         './initial-frame-overlay': { InitialFrameOverlay: class { destroy() {} } }

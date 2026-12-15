@@ -22,7 +22,25 @@
 .funes-editor #initial-frame-overlay {
     position: absolute; inset: 0; pointer-events: none; z-index: 9; overflow: visible;
 }
-.funes-editor .funes-toolbar-button { width: auto; padding: 0 8px; }
+.funes-editor .funes-toolbar-button {
+    width: auto; min-width: 64px; padding: 0 8px; white-space: nowrap; flex: 0 0 auto;
+}
+.funes-editor #bottom-toolbar {
+    width: max-content;
+    max-width: calc(100% - 24px);
+    height: auto;
+    min-height: 38px;
+    padding: 4px 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 4px;
+}
+.funes-editor #bottom-toolbar > .toolbar-well { flex-shrink: 0; }
+// The embedding hides each tool inside these wells, so remove the empty
+// groups and separators rather than leaving unlabelled gaps in a narrow bar.
+.funes-editor #bottom-toolbar > .toolbar-well:has(#bottom-toolbar-box),
+.funes-editor #bottom-toolbar > .toolbar-well:has(#bottom-toolbar-measure),
+.funes-editor #bottom-toolbar > .toolbar-separator { display: none; }
 
 .funes-framing {
     #transform, #bottom-toolbar-scale { display: none !important; }

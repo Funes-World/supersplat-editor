@@ -13,7 +13,9 @@ import { OriginMarker } from './origin-marker';
 const attachEditorUi = (events: Events, scene: Scene, ui: EditorUI, readOnly: boolean, safeFrameAspect?: number) => {
     document.body.classList.add(readOnly ? 'funes-viewer' : 'funes-editor');
     const applyMode = () => {
-        events.fire('grid.setVisible', !readOnly);
+        // Start embedded editing with a clear view of the source. Grid remains a
+        // native toggle, available from the toolbar and the G shortcut.
+        events.fire('grid.setVisible', false);
         events.fire('camera.setBound', false);
         events.fire('view.setEditView', false);
         events.fire('view.setSelectionColor', false);
@@ -60,13 +62,32 @@ const attachEditorUi = (events: Events, scene: Scene, ui: EditorUI, readOnly: bo
     });
     const buttons: Button[] = [];
     const toolbar = document.getElementById('bottom-toolbar');
+    let gridHandle: ReturnType<Events['on']>;
+    if (toolbar) {
+        const grid = new Button({ id: 'funes-grid-toggle', class: ['toolbar-toggle', 'funes-toolbar-button'] });
+        const refreshGrid = (visible = events.invoke('grid.visible') as boolean) => {
+            grid.text = visible ? 'Grid on' : 'Grid off';
+            grid.dom.setAttribute('aria-pressed', String(!!visible));
+            grid.dom.setAttribute('aria-label', `${visible ? 'Hide' : 'Show'} grid (G)`);
+            grid.dom.title = 'Toggle grid (G)';
+            grid.dom.classList.toggle('active', !!visible);
+        };
+        grid.on('click', () => events.fire('grid.toggleVisible'));
+        gridHandle = events.on('grid.visible', refreshGrid);
+        refreshGrid();
+        toolbar.appendChild(grid.dom);
+        buttons.push(grid);
+    }
     for (const [label, event] of [['Set origin', 'splat.setOrigin'], ['Reset view', 'funes.camera.reset']]) {
         const button = new Button({ text: label, class: 'funes-toolbar-button' });
         button.on('click', () => events.fire(event));
         toolbar?.appendChild(button.dom);
         buttons.push(button);
     }
-    window.addEventListener('pagehide', () => { marker.destroy(); frame?.destroy(); buttons.forEach(button => button.destroy()); }, { once: true });
+    window.addEventListener('pagehide', () => {
+        gridHandle?.off();
+        marker.destroy(); frame?.destroy(); buttons.forEach(button => button.destroy());
+    }, { once: true });
 };
 
 export { attachEditorUi };
