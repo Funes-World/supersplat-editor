@@ -138,10 +138,34 @@ class InitialFrameOverlay {
             this.path.style.display = '';
             if (this.label) {
                 this.label.style.display = '';
-                this.label.setAttribute('x', `${Math.max(8, x + width - this.label.getComputedTextLength() - 8)}`);
-                this.label.setAttribute('y', `${y + 8}`);
+                const labelX = x + 8;
+                let labelY = y + 8;
+                // A legacy framing-size control can be visible at the top left.
+                // Keep the caption under it when the two rectangles intersect.
+                const control = this.container.querySelector<HTMLElement>('.funes-framing-control');
+                if (control) {
+                    const bounds = control.getBoundingClientRect();
+                    const origin = this.container.getBoundingClientRect();
+                    if (bounds.width && bounds.height && bounds.left - origin.left < labelX + this.label.getComputedTextLength() &&
+                        bounds.right - origin.left > labelX && bounds.top - origin.top < labelY + 16 && bounds.bottom - origin.top > labelY) {
+                        labelY = Math.min(y + height - 22, bounds.bottom - origin.top + 8);
+                    }
+                }
+                this.label.setAttribute('x', `${labelX}`);
+                this.label.setAttribute('y', `${labelY}`);
+                this.label.style.paintOrder = 'stroke';
+                this.label.style.stroke = '#202020';
+                this.label.style.strokeWidth = '3px';
+                this.label.style.strokeLinejoin = 'round';
             }
             return;
+        }
+        // The projected world-space guide retains its original appearance.
+        if (this.label) {
+            this.label.style.paintOrder = '';
+            this.label.style.stroke = '';
+            this.label.style.strokeWidth = '';
+            this.label.style.strokeLinejoin = '';
         }
         if (!this.captured) {
             this.captureInitialCorners();
