@@ -11,8 +11,8 @@
   "seams": {
     "src/main.ts": {
       "upstreamSha256": "b1220dee5a6115dde591e3f3c4e2fe9b682fba5ff8a9beda44d278b6a843da75",
-      "patchedSha256": "b7b0dabd20960aa9581e3135b3638bcf629ac426765febdb6f666c4ed88ce074",
-      "reason": "Initialize the host integration, gate read-only registrations, and delegate query loading."
+      "patchedSha256": "a202e920b25ff9e31bc27710b5b47fc885ed10c2489762ac10606d77f7633070",
+      "reason": "Initialize the host integration, verify the actual WebGPU device before scene creation, gate read-only registrations, and delegate query loading."
     },
     "src/file-handler.ts": {
       "upstreamSha256": "5992b9f7bed0db219982a48c2fd79aeab0a2f58bf669210231859b2d5575be0e",

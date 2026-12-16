@@ -1,5 +1,5 @@
 import { WebPCodec, WorkerQueue } from '@playcanvas/splat-transform';
-import { Color, createGraphicsDevice } from 'playcanvas';
+import { Color } from 'playcanvas';
 
 import { registerCameraPosesEvents } from './camera-poses';
 import { CommandQueue } from './command-queue';
@@ -131,7 +131,7 @@ const start = async () => {
     const editorUI = new EditorUI(events);
 
     // create the graphics device
-    const graphicsDevice = await createGraphicsDevice(editorUI.canvas, {
+    const graphicsDevice = await funes.createGraphicsDevice(editorUI.canvas, {
         deviceTypes: ['webgpu'],
         antialias: false,
         depth: false,
@@ -139,6 +139,7 @@ const start = async () => {
         xrCompatible: false,
         powerPreference: 'high-performance'
     });
+    if (!graphicsDevice) return;
 
     events.function('scene.gpu', () => {
         // Use the renderer's adapter, rather than requesting another GPU.

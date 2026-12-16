@@ -2,7 +2,7 @@
 title: FUNES CMS integration for SuperSplat 3.9.2
 status: current
 owner: FUNES
-last_updated: 2026-12-16
+last_updated: 2026-12-17
 related_docs:
   - ../../docs/plugins/model3d-field/streamed-sog-upload.md
   - ../../docs/plugins/model3d-field/streamed-sog-editing.md
@@ -49,7 +49,7 @@ The historical `exportType: 'sog'` iframe message continues to produce binary `.
 
 `funes-upstream.json` pins the repository, release, commit, protocol and adapter. It verifies exact declared, locked and installed PlayCanvas, splat-transform, PCUI and JSZip versions, records hashes for upstream source/assets/build configuration and explicitly permits three source seams:
 
-1. `src/main.ts`: initialize integration, read-only registration gates, defaults/localization, startup error reporting, and delegated query loading.
+1. `src/main.ts` initializes the integration, checks for a usable graphics device before scene creation, gates read-only registration and delegates defaults, localization, startup errors and query loading.
 2. `src/file-handler.ts`: ZIP chooser extension and one optional FUNES import dispatcher before upstream format detection.
 
 The build remains the upstream Rollup configuration, wrapped by `rollup.funes.mjs`. The wrapper resolves JSZip to its **official browser distribution** and adds CommonJS conversion. It does not replace Node builtins with fake implementations. `npm run build` first checks upstream hashes and afterwards parses the output for unresolved eager imports. splat-transform's three audited Node-only dynamic imports (`module`, `node:worker_threads`, `node:os`) remain behind its Node environment checks; upstream disables its worker pool for browser exports.
@@ -99,7 +99,7 @@ Preview requests serialize cleanup, cancel stale work, ignore stale completions,
 
 ## Edge cases / failure modes
 
-- Unsupported WebGPU is a visible startup error, never a silent downgrade to WebGL.
+- PlayCanvas 2.24.3 can return WebGL2 even when the requested device list contains only WebGPU. The embedding checks the returned device’s `isWebGPU` flag, releases any fallback device and stops before the scene allocates storage buffers. A missing GPU API, device creation failure or fallback shows the same WebGPU guidance in the iframe and the CMS load status. The separate public Viewer is unaffected.
 - A successful hello proves protocol compatibility, not that model loading or exporting has completed.
 - A missing or empty model cannot export even if a ready status was queried before import.
 - A malformed fine-level preview does not destroy the previous displayed level.

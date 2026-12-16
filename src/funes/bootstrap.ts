@@ -1,6 +1,7 @@
 import { attachFraming, captureFraming } from './adapters/framing';
 import './ui/styles.scss';
 import i18next from 'i18next';
+import { createGraphicsDevice, type GraphicsDevice } from 'playcanvas';
 import type { Events } from '../events';
 import type { Scene } from '../scene';
 import type { EditorUI } from '../ui/editor';
@@ -31,8 +32,7 @@ const createFunesIntegration = (events: Events, url: URL) => {
         cameraMoved: () => framingSession ? framingSession.cameraMoved() : true
     });
     startupFailure = error => bridge.setStatus({ state: 'error', preview,
-        error: !navigator.gpu ? 'SuperSplat 3.9 requires WebGPU. Use a supported browser and enable hardware acceleration.' :
-            (error instanceof Error ? error.message : 'The editor could not start.') });
+        error: error instanceof Error ? error.message : 'The editor could not start.' });
     const importTarget = async (target: ImportTarget) => {
         events.fire('startSpinner');
         try {
@@ -49,6 +49,29 @@ const createFunesIntegration = (events: Events, url: URL) => {
         preview,
         readOnly,
         localize: () => i18next.changeLanguage(url.searchParams.get('lng') || 'en'),
+        createGraphicsDevice: async (...args: Parameters<typeof createGraphicsDevice>): Promise<GraphicsDevice | null> => {
+            // PlayCanvas appends WebGL2 even to a WebGPU-only request. Scene allocates
+            // storage buffers immediately, so only pass through a real WebGPU device.
+            if (navigator.gpu) {
+                let device: GraphicsDevice;
+                try {
+                    device = await createGraphicsDevice(...args);
+                } catch (error) {
+                    console.error(error);
+                }
+                if (device?.isWebGPU) return device;
+                device?.destroy();
+            }
+            const message = i18next.resolvedLanguage && i18next.resolvedLanguage !== 'en' ?
+                i18next.t('startup.webgpu-unavailable') :
+                'SuperSplat requires WebGPU. Enable hardware acceleration and restart your browser, or try a device that supports WebGPU.';
+            bridge.setStatus({ state: 'error', preview, error: message });
+            const notice = document.createElement('div');
+            notice.id = 'startup-error';
+            notice.textContent = message;
+            document.body.replaceChildren(notice);
+            return null;
+        },
         defaults: { controls: { initialAzim: 0, initialElev: 0 } },
         attach: (value: Scene, ui: EditorUI) => {
             scene = value;
